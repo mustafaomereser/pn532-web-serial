@@ -112,6 +112,14 @@
     const ACK_FRAME = new Uint8Array([0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00]);
     const CLASSIC_KEY = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
+    // HSU uyandırma dizisi (PN532 kılavuzu 6.2.4): iki 0x55 + boşluk baytları.
+    // Baştan sona 0x55 doldurmak yetmiyor — çipin UART'ı ilk kenarda uyanıp
+    // sonrasını yutuyor, arkasından gelen sıfır dolgusu ona soluklanma veriyor.
+    const WAKEUP = new Uint8Array([
+        0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ]);
+
     const ERR_CODES = {
         0x01: 'zaman aşımı', 0x02: 'CRC hatası', 0x03: 'eşlik hatası',
         0x04: 'bit sayısı hatası', 0x05: 'çerçeveleme hatası', 0x06: 'bit çakışması',
@@ -504,7 +512,9 @@
         }
 
         // Komutlar sıraya girer; üst üste çağrı "önceki komut sürüyor" hatası vermez
-        _send(data, timeout) {
+        // wake=true ise uyandırma dizisi çerçevenin önüne eklenip TEK yazımda gider:
+        // ayrı write() çağrıları arasında bazı modüller tekrar uykuya dönüyor.
+        _send(data, timeout, wake) {
             const gorev = () => new Promise((resolve, reject) => {
                 if (!this._writer) return reject(new Error('Port kapalı'));
 
@@ -516,9 +526,17 @@
                 }, timeout || 1500);
 
                 this._pending = { resolve, reject, timer };
-                this._dbg('➡ ' + hex(data));
+                this._dbg((wake ? '➡ (wake) ' : '➡ ') + hex(data));
 
-                this._writer.write(this._buildFrame(new Uint8Array(data))).catch(err => {
+                const cerceve = this._buildFrame(new Uint8Array(data));
+                let paket = cerceve;
+                if (wake) {
+                    paket = new Uint8Array(WAKEUP.length + cerceve.length);
+                    paket.set(WAKEUP);
+                    paket.set(cerceve, WAKEUP.length);
+                }
+
+                this._writer.write(paket).catch(err => {
                     clearTimeout(timer);
                     this._pending = null;
                     reject(err);
@@ -562,6 +580,16 @@
             }
 
             await p.open({ baudRate: baud || this.baudRate, bufferSize: 4096 });
+
+            // USB-TTL köprüleri (CH340/CP2102/FT232) DTR/RTS düşükken hattı tutabiliyor;
+            // Web Serial açılışta sinyallerin durumunu garanti etmiyor. Desteklemeyen
+            // sürücüde hata fırlatır, önemli değil.
+            try {
+                await p.setSignals({ dataTerminalReady: true, requestToSend: true });
+            } catch (e) {
+                this._dbg('setSignals desteklenmiyor: ' + e.message);
+            }
+
             this.port = p;
             this._writer = p.writable.getWriter();
             this._reader = p.readable.getReader();
@@ -569,6 +597,8 @@
             this._pending = null;
             this._queue = Promise.resolve();
             this._readLoop();
+
+            await sleep(100); // köprünün baud'u kurup hattı oturtması için
         }
 
         async _closePort() {
@@ -593,12 +623,15 @@
                 let fw = null;
 
                 for (let deneme = 1; deneme <= 3 && !fw; deneme++) {
-                    // HSU uyandırma: uzun preamble + soluklanma
-                    try { await this._writer.write(new Uint8Array(32).fill(0x55)); } catch (e) {}
-                    await sleep(deneme === 1 ? 150 : 300);
+                    // HSU uyandırma: 0x55 0x55 + sıfır dolgusu, sonra soluklanma
+                    try { await this._writer.write(WAKEUP); } catch (e) {}
+                    await sleep(deneme === 1 ? 50 : 250);
+                    this._rx.clear(); // uyandırma sırasında gelen çöpü at
 
                     try {
-                        fw = await this._send([0xD4, 0x02], 1000);
+                        // Uyandırmayı çerçevenin önüne de ekle — iki write arası
+                        // uykuya dönen modüller ancak böyle yakalanıyor
+                        fw = await this._send([0xD4, 0x02], 1000, true);
                     } catch (e) {
                         if (e.isTimeout) await this._abort();
                         this._dbg(`probe ${baud} #${deneme}: ${e.message}`);
@@ -646,8 +679,10 @@
 
                     if (baud !== this.baudRate) this.log(`Cihaz ${baud} baud ile yanıt verdi.`, 'warn');
 
-                    // SAMConfiguration — normal mod
-                    await this._silent([0xD4, 0x14, 0x01, 0x14, 0x00], 1000);
+                    // SAMConfiguration — normal mod. Geçmezse çip hâlâ yarı uykuda
+                    // demektir; kart taraması sessizce hiç çalışmaz, o yüzden uyar.
+                    if (!await this._silent([0xD4, 0x14, 0x01, 0x14, 0x00], 1000))
+                        this.log('SAMConfiguration yanıtsız — modül tam uyanmamış olabilir.', 'warn');
                     // MaxRetries: kart yokken InListPassiveTarget hemen dönsün
                     await this._silent([0xD4, 0x32, 0x05, 0x00, 0x00, 0x01], 1000);
 
@@ -684,6 +719,29 @@
 
             if (this.port) await this.disconnect();
             return this.connect(p);
+        }
+
+        /**
+         * Modülü elle uyandır. Bağlantı kurulduktan sonra çip uykuya dönerse
+         * (uzun boşta kalma, kablo oynaması) çağır — SAMConfiguration'ı da tazeler.
+         * @returns {Promise<boolean>} çip yanıt verdi mi
+         */
+        async wake() {
+            if (!this._writer) return false;
+
+            try { await this._writer.write(WAKEUP); } catch (e) { return false; }
+            await sleep(50);
+            this._rx.clear();
+
+            let fw = null;
+            try { fw = await this._send([0xD4, 0x02], 1000, true); }
+            catch (e) { await this._abort(); return false; }
+
+            if (!fw || fw[0] !== 0x03) return false;
+
+            await this._silent([0xD4, 0x14, 0x01, 0x14, 0x00], 1000);
+            await this._silent([0xD4, 0x32, 0x05, 0x00, 0x00, 0x01], 1000);
+            return true;
         }
 
         async disconnect() {
