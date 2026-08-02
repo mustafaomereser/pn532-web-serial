@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PN532 — NfcA & NDEF İstasyonu</title>
+    <style>
+        :root {
+            --ink: #1b1b25;
+            --muted: #6d6d80;
+            --line: #dedee7;
+            --bg: #f4f4f9;
+            --accent: #2563eb;
+            --ok: #15803d;
+            --err: #dc2626;
+            --warn: #b45309;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+            margin: 0;
+            padding: 24px 16px 60px;
+            background: var(--bg);
+            color: var(--ink);
+        }
+
+        .wrap {
+            max-width: 900px;
+            margin: 0 auto;
+        }
+
+        h1 {
+            font-size: 22px;
+            margin: 0 0 4px;
+        }
+
+        .sub {
+            color: var(--muted);
+            font-size: 13px;
+            margin: 0 0 20px;
+        }
+
+        .card {
+            background: #fff;
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 16px 18px;
+            margin-bottom: 14px;
+        }
+
+        .card h3 {
+            margin: 0 0 12px;
+            font-size: 15px;
+        }
+
+        button {
+            padding: 9px 18px;
+            font-size: 14px;
+            cursor: pointer;
+            color: #fff;
+            background: var(--accent);
+            border: none;
+            border-radius: 6px;
+            font-weight: 600;
+        }
+
+        button:disabled {
+            background: #c2c2ce;
+            cursor: not-allowed;
+        }
+
+        button.ghost {
+            background: #fff;
+            color: var(--ink);
+            border: 1px solid var(--line);
+        }
+
+        button.ghost:hover:not(:disabled) {
+            background: #f2f2f7;
+        }
+
+        .row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .spacer {
+            flex: 1;
+        }
+
+        label.field {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            color: var(--muted);
+        }
+
+        input[type=text],
+        input[type=number],
+        select {
+            padding: 9px 11px;
+            font-size: 14px;
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            font-family: inherit;
+            color: var(--ink);
+            background: #fff;
+        }
+
+        .grow {
+            flex: 1;
+            min-width: 200px;
+        }
+
+        #status {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 6px 14px;
+            border-radius: 999px;
+            background: #ececf3;
+            color: #55556b;
+        }
+
+        #status.on {
+            background: #dcfce7;
+            color: var(--ok);
+        }
+
+        #status.busy {
+            background: #fef3c7;
+            color: var(--warn);
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+
+        .tabs {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 14px;
+        }
+
+        .tabs button {
+            background: #fff;
+            color: var(--muted);
+            border: 1px solid var(--line);
+        }
+
+        .tabs button.on {
+            background: var(--ink);
+            color: #fff;
+            border-color: var(--ink);
+        }
+
+        .pane {
+            display: none;
+        }
+
+        .pane.on {
+            display: block;
+        }
+
+        table.info {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+        }
+
+        table.info td {
+            padding: 6px 4px;
+            border-bottom: 1px solid var(--line);
+        }
+
+        table.info td:first-child {
+            color: var(--muted);
+            width: 150px;
+        }
+
+        table.info td:last-child {
+            font-family: ui-monospace, Consolas, monospace;
+        }
+
+        #log {
+            font-family: ui-monospace, Consolas, monospace;
+            background: #17171f;
+            color: #35d94a;
+            padding: 16px;
+            border-radius: 10px;
+            min-height: 260px;
+            max-height: 55vh;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-word;
+            font-size: 12.5px;
+            line-height: 1.6;
+        }
+
+        .e {
+            color: #ff6b6b;
+        }
+
+        .w {
+            color: #ffd166;
+        }
+
+        .i {
+            color: #7fd1ff;
+        }
+
+        .d {
+            color: #fff;
+        }
+
+        .muted {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .dbg {
+            color: #7a7a90;
+            font-size: 11.5px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrap">
+        <h1>PN532 — NfcA &amp; NDEF İstasyonu</h1>
+        <p class="sub">HSU (UART) / 115200 baud · Bağlantı: GND-GND, VCC-5V, TXD-RXD, RXD-TXD · Switchler OFF-OFF</p>
+
+        <div class="card">
+            <div class="row">
+                <div id="status"><span class="dot"></span> Cihaz aranıyor...</div>
+                <div class="spacer"></div>
+                <button id="btnRetry" class="ghost">Yeniden Bağlan</button>
+                <button id="btnPick" class="ghost">Cihaz Seç</button>
+                <button id="btnDisconnect" class="ghost" disabled>Bağlantıyı Kes</button>
+            </div>
+            <div class="muted" style="margin-top:8px" id="portHint">
+                İlk kullanımda cihazı bir kez seçmen gerekiyor (tarayıcı güvenlik kuralı). Sonrasında her açılışta kendiliğinden bağlanır.
+            </div>
+        </div>
+
+        <div class="card" id="cardInfo" style="display:none">
+            <h3>Kart Bilgisi</h3>
+            <table class="info">
+                <tr>
+                    <td>UID</td>
+                    <td id="iUid">—</td>
+                </tr>
+                <tr>
+                    <td>ATQA (SENS_RES)</td>
+                    <td id="iAtqa">—</td>
+                </tr>
+                <tr>
+                    <td>SAK (SEL_RES)</td>
+                    <td id="iSak">—</td>
+                </tr>
+                <tr>
+                    <td>Teknoloji</td>
+                    <td id="iTech">—</td>
+                </tr>
+                <tr>
+                    <td>Ürün</td>
+                    <td id="iProduct">—</td>
+                </tr>
+                <tr>
+                    <td>Kullanıcı alanı</td>
+                    <td id="iSize">—</td>
+                </tr>
+                <tr>
+                    <td>NDEF</td>
+                    <td id="iNdef">—</td>
+                </tr>
+            </table>
+        </div>
+
+        <div class="tabs">
+            <button data-tab="read" class="on">NDEF Oku</button>
+            <button data-tab="write">NDEF Yaz</button>
+            <button data-tab="raw">Ham NfcA</button>
+        </div>
+
+        <div class="card pane on" id="pane-read">
+            <h3>Okuma</h3>
+            <div class="row">
+                <label class="field">
+                    <input type="checkbox" id="autoRead" checked> Kart görünce otomatik oku
+                </label>
+                <div class="spacer"></div>
+                <button id="btnReadNow" class="ghost">Şimdi Oku</button>
+            </div>
+            <div class="muted" style="margin-top:8px">
+                NDEF bulunamazsa ham bellek içeriği düz metin olarak çözümlenir.
+            </div>
+        </div>
+
+        <div class="card pane" id="pane-write">
+            <h3>Yazma</h3>
+
+            <div class="row" style="margin-bottom:10px">
+                <label class="field">Kayıt türü
+                    <select id="recType">
+                        <option value="T">Metin</option>
+                        <option value="U">Bağlantı (URI)</option>
+                        <option value="M">MIME</option>
+                        <option value="RAW">Ham metin (NDEF'siz)</option>
+                    </select>
+                </label>
+
+                <label class="field" id="langWrap">Dil
+                    <input type="text" id="ndefLang" value="tr" maxlength="5" style="width:70px">
+                </label>
+
+                <label class="field" id="mimeWrap" style="display:none">MIME türü
+                    <input type="text" id="mimeType" value="text/plain" style="width:150px">
+                </label>
+            </div>
+
+            <div class="row" style="margin-bottom:10px">
+                <label class="field grow">İçerik
+                    <input type="text" id="writeText" class="grow" value="Selam Knk NFC" maxlength="700">
+                </label>
+            </div>
+
+            <div class="row">
+                <label class="field">Başlangıç bloğu (Classic)
+                    <input type="number" id="blockNo" value="4" min="1" max="250" style="width:80px">
+                </label>
+
+                <label class="field">
+                    <input type="checkbox" id="writeOnDetect"> Kart görünce otomatik yaz
+                </label>
+
+                <div class="spacer"></div>
+                <button id="btnFormat" class="ghost">NDEF Formatla</button>
+                <button id="btnWriteNow">Şimdi Yaz</button>
+            </div>
+
+            <div class="muted" style="margin-top:8px">
+                Yazma sonrası içerik karttan geri okunarak doğrulanır. Klasik kartlarda sektör sonu blokları atlanır.
+            </div>
+        </div>
+
+        <div class="card pane" id="pane-raw">
+            <h3>Ham NfcA (transceive)</h3>
+            <div class="row">
+                <label class="field grow">Komut (hex)
+                    <input type="text" id="rawCmd" class="grow" value="30 04" placeholder="örn: 30 04 (READ sayfa 4)">
+                </label>
+
+                <label class="field">Yöntem
+                    <select id="rawMode">
+                        <option value="dx">InDataExchange</option>
+                        <option value="thru">InCommunicateThru</option>
+                    </select>
+                </label>
+
+                <button id="btnRaw" class="ghost">Gönder</button>
+            </div>
+            <div class="muted" style="margin-top:8px">
+                CRC otomatik eklenir. Örnekler: <code>30 04</code> READ · <code>60</code> GET_VERSION ·
+                <code>3A 04 06</code> FAST_READ · <code>A2 04 11 22 33 44</code> WRITE.
+            </div>
+            <div class="row" style="margin-top:10px">
+                <button id="btnDetail" class="ghost">Kart Detayı (GET_VERSION)</button>
+                <button id="btnReset" class="ghost">Kartı Sıfırla</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="row" style="margin-bottom:10px">
+                <h3 style="margin:0">Günlük</h3>
+                <label class="field" style="margin-left:10px">
+                    <input type="checkbox" id="debugMode"> Teşhis modu (ham çerçeveler)
+                </label>
+                <div class="spacer"></div>
+                <button id="btnClear" class="ghost">Temizle</button>
+            </div>
+            <div id="log"></div>
+        </div>
+    </div>
+
+    <script src="pn532.js"></script>
+    <script>
+        'use strict';
+
+        const $ = id => document.getElementById(id);
+        const logDiv = $('log');
+        const esc = s => String(s).replace(/[&<>"]/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'
+        }[c]));
+
+        // Kütüphanenin log seviyeleri -> CSS sınıfları
+        const LOG_CLASS = { info: 'i', warn: 'w', error: 'e', debug: 'dbg', data: 'd' };
+
+        function log(msg, cls) {
+            const el = document.createElement('div');
+            if (cls) el.className = cls;
+            el.innerHTML = msg;
+            logDiv.appendChild(el);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        function setStatus(text, cls) {
+            $('status').className = cls || '';
+            $('status').innerHTML = '<span class="dot"></span> ' + text;
+        }
+
+        /* ---- Kütüphane ---- */
+
+        const nfc = new PN532({
+            autoRead: false // okumayı sekme ayarına göre biz tetikliyoruz
+        });
+
+        nfc.on('log', e => log(esc(e.message), LOG_CLASS[e.level] || ''));
+
+        nfc.on('connecting', () => setStatus('Bağlanıyor...', 'busy'));
+
+        nfc.on('connect', info => {
+            setStatus(`Bağlı — PN532 v${info.version} @ ${info.baudRate}`, 'on');
+            $('portHint').textContent = 'Cihaz hatırlanıyor; sayfayı her açtığında otomatik bağlanacak.';
+            $('btnDisconnect').disabled = false;
+            log('🚀 Hazır. Kartı okuyucuya yaklaştır.', 'i');
+            nfc.startScan();
+        });
+
+        nfc.on('disconnect', () => {
+            setStatus('Cihaz bağlı değil', '');
+            $('btnDisconnect').disabled = true;
+            $('cardInfo').style.display = 'none';
+        });
+
+        nfc.on('needsdevice', () => {
+            setStatus('Cihaz seçilmemiş', '');
+            $('portHint').textContent = 'Henüz izin verilmiş bir cihaz yok. "Cihaz Seç" ile PN532 portunu bir kez seç.';
+        });
+
+        nfc.on('notfound', () => setStatus('PN532 bulunamadı', ''));
+
+        nfc.on('unsupported', neden => {
+            setStatus('Web Serial kullanılamıyor', '');
+            log('❌ ' + esc(neden), 'e');
+            $('btnPick').disabled = true;
+        });
+
+        nfc.on('cardlost', () => $('cardInfo').style.display = 'none');
+
+        nfc.on('card', async card => {
+            log(`<br>🎯 Kart algılandı — UID: <b>${card.uidHex}</b>`);
+            kartPaneliDoldur(card);
+            log(`🏷️ ${esc(card.tech)}`, 'i');
+
+            if (card.family === 'iso4') return;
+
+            try {
+                if ($('writeOnDetect').checked) await yaz(card);
+                else if ($('autoRead').checked) await oku(card);
+            } catch (e) {
+                log('❌ ' + esc(e.message), 'e');
+            }
+        });
+
+        function kartPaneliDoldur(card) {
+            $('cardInfo').style.display = '';
+            $('iUid').textContent = `${card.uidHex}  (${card.uid.length} bayt)`;
+            $('iAtqa').textContent = card.atqaHex;
+            $('iSak').textContent = '0x' + card.sak.toString(16).padStart(2, '0').toUpperCase();
+            $('iTech').textContent = card.tech;
+            $('iProduct').textContent = card.product || '—';
+            $('iSize').textContent = card.capacity ? card.capacity + ' bayt' : '—';
+            $('iNdef').textContent = card.ndefReady === null ? '—'
+                : (card.ndefReady ? `Hazır${card.readOnly ? ' · salt okunur' : ''}` : 'Formatlanmamış (CC yok)');
+        }
+
+        /* ---- İşlemler ---- */
+
+        function blokNo() {
+            return parseInt($('blockNo').value, 10) || 4;
+        }
+
+        async function oku(card) {
+            log('📖 Bellek okunuyor...', 'i');
+            const r = await nfc.read({ card, block: blokNo() });
+
+            log(`📦 <b>Ham veri (${r.raw.length} bayt):</b> ${PN532.hex(r.raw)}`, 'd');
+
+            if (r.ndef) {
+                $('iNdef').textContent = `${r.records.length} kayıt`;
+                log(`🏷️ NDEF mesajı — ${r.records.length} kayıt`, 'i');
+
+                r.records.forEach((k, i) => {
+                    log(`  <b>#${i + 1} ${esc(k.typeName)}</b> <span class="muted">(${esc(k.detail)})</span>`, 'i');
+                    log(`  📝 <span class="d" style="font-size:15px">"${esc(k.value)}"</span>`);
+                });
+
+                if (r.missing) log(`⚠️ Mesajın ${r.missing} baytı okunamadı; kartı sabit tut, tekrar dene.`, 'w');
+                return;
+            }
+
+            log(`📝 <b>NDEF yok — düz metin:</b> <span class="d">"${esc(r.text)}"</span>`);
+            if (!r.text) log('ℹ️ Kart boş görünüyor. "NDEF Formatla" ile hazırlayıp yazabilirsin.', 'i');
+        }
+
+        async function yaz(card) {
+            const tur = $('recType').value;
+            const icerik = $('writeText').value;
+            const opts = { card, block: blokNo(), lang: $('ndefLang').value };
+
+            if (tur === 'T') await nfc.writeText(icerik, opts);
+            else if (tur === 'U') await nfc.writeUri(icerik, opts);
+            else if (tur === 'M') await nfc.writeMime($('mimeType').value, icerik, opts);
+            else await nfc.writePlain(icerik, opts);
+
+            log('🎉 <b>Yazıldı ve doğrulandı.</b>');
+            $('writeOnDetect').checked = false;
+        }
+
+        // Butonla tetiklenen işlem: kartı bul, işlemi yap
+        async function elle(fn, ad) {
+            if (!nfc.port) return log('⚠️ Önce cihaza bağlan.', 'w');
+
+            nfc.stopScan();
+            try {
+                const card = nfc.card || await nfc.waitForCard({ timeout: 1500 });
+                if (!card) return log('⚠️ Kart bulunamadı, okuyucuya yaklaştır.', 'w');
+
+                kartPaneliDoldur(card);
+                await fn(card);
+            } catch (e) {
+                log(`❌ ${ad}: ${esc(e.message)}`, 'e');
+                await nfc.resetField();
+            } finally {
+                nfc.startScan();
+            }
+        }
+
+        /* ---- Arayüz ---- */
+
+        document.querySelectorAll('.tabs button').forEach(b => {
+            b.addEventListener('click', () => {
+                document.querySelectorAll('.tabs button').forEach(x => x.classList.remove('on'));
+                document.querySelectorAll('.pane').forEach(x => x.classList.remove('on'));
+                b.classList.add('on');
+                $('pane-' + b.dataset.tab).classList.add('on');
+            });
+        });
+
+        $('recType').addEventListener('change', function () {
+            $('langWrap').style.display = this.value === 'T' ? '' : 'none';
+            $('mimeWrap').style.display = this.value === 'M' ? '' : 'none';
+        });
+
+        $('debugMode').addEventListener('change', function () {
+            nfc.debug = this.checked;
+            log(this.checked ? '🔎 Teşhis modu açık.' : '🔎 Teşhis modu kapalı.', 'i');
+        });
+
+        $('btnPick').addEventListener('click', () => nfc.requestDevice());
+        $('btnDisconnect').addEventListener('click', () => nfc.disconnect());
+        $('btnClear').addEventListener('click', () => logDiv.innerHTML = '');
+
+        $('btnRetry').addEventListener('click', async () => {
+            log('↻ Yeniden bağlanılıyor...', 'i');
+            await nfc.disconnect();
+            nfc.connect();
+        });
+
+        $('btnReadNow').addEventListener('click', () => elle(oku, 'Okuma'));
+        $('btnWriteNow').addEventListener('click', () => elle(yaz, 'Yazma'));
+        $('btnFormat').addEventListener('click', () => elle(c => nfc.format({ card: c }).then(() => log('✅ Kart NDEF formatına hazırlandı.', 'i')), 'Formatlama'));
+
+        $('btnRaw').addEventListener('click', () => elle(async () => {
+            const mode = $('rawMode').value;
+            log(`➡️ ${mode === 'thru' ? 'InCommunicateThru' : 'InDataExchange'}: ${$('rawCmd').value}`, 'i');
+
+            const yanit = await nfc.transceive($('rawCmd').value, { mode });
+            log(`⬅️ Yanıt (${yanit.length} bayt): <span class="d">${PN532.hex(yanit)}</span>`);
+
+            const metin = PN532.decodePlain(yanit);
+            if (metin) log(`   metin karşılığı: "${esc(metin)}"`, 'i');
+        }, 'Ham komut'));
+
+        $('btnDetail').addEventListener('click', () => elle(async card => {
+            const urun = await nfc.getVersion();
+            if (!urun) return log('ℹ️ Kart GET_VERSION desteklemiyor (klasik Ultralight olabilir).', 'w');
+
+            $('iProduct').textContent = urun.name;
+            if (urun.capacity) $('iSize').textContent = urun.capacity + ' bayt';
+            log(`🏷️ ${esc(urun.name)} — GET_VERSION: ${PN532.hex(urun.raw)}`, 'i');
+        }, 'Kart detayı'));
+
+        $('btnReset').addEventListener('click', async () => {
+            log('↻ RF alanı kapatılıp açılıyor...', 'i');
+            await nfc.resetField();
+            log('✅ Sıfırlandı.', 'i');
+        });
+
+        /* ---- Başlat ---- */
+
+        log('Cihaz aranıyor...');
+        nfc.connect(); // izin verilmiş port varsa sormadan bağlanır
+    </script>
+</body>
+
+</html>

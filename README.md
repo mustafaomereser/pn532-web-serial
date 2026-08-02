@@ -1,0 +1,148 @@
+# pn532.js
+
+Read and write NFC tags from any Chrome/Edge browser using a PN532 module over USB — no NFC
+hardware required on the device itself. Built for tablets, desktops and kiosks that have no
+built-in NFC radio.
+
+Zero dependencies, single file, never touches the DOM. Event-driven.
+
+- `pn532.js` — the library
+- `index.html` — demo station built on top of it (connect, read, write, raw NfcA console)
+
+## Requirements
+
+- **Chrome or Edge.** Firefox and Safari do not implement the Web Serial API.
+- The page must be served over **`https://` or `http://localhost`**. Opening it as `file://`
+  will not work — Web Serial requires a secure context.
+- PN532 module in **HSU (UART) mode**: both DIP switches OFF, 115200 baud, TXD↔RXD crossed, VCC 5V.
+- No other program may hold the serial port (Arduino IDE Serial Monitor, PuTTY, etc.).
+
+## Quick start
+
+```html
+<script src="pn532.js"></script>
+<script>
+  const nfc = new PN532();
+
+  nfc.on('card', card => {
+    console.log(card.uidHex);  // "04 A2 3B 1C ..."
+    console.log(card.text);    // NDEF text on the tag (when autoRead is on)
+  });
+
+  // The browser requires a user gesture the first time a device is picked
+  document.querySelector('#connect').onclick = () => nfc.requestDevice();
+
+  // On later visits the device is remembered and connects without prompting
+  nfc.connect().then(ok => { if (ok) nfc.startScan(); });
+</script>
+```
+
+One-shot read, without running a scan loop:
+
+```js
+const result = await nfc.scanOnce({ timeout: 10000 });
+if (result) console.log(result.card.uidHex, result.text);
+```
+
+Writing:
+
+```js
+await nfc.writeText('Hello NFC', { lang: 'en' });
+await nfc.writeUri('https://example.com');
+await nfc.format();   // prepare a blank NTAG/Ultralight for NDEF
+```
+
+## API
+
+### Constructor
+
+```js
+new PN532({
+  baudRate: 115200,   // module default
+  autoRead: true,     // read NDEF automatically when a tag enters the field
+  scanInterval: 60,   // ms between polls while no tag is present
+  idleInterval: 250,  // ms between polls while the same tag stays in the field
+  fastRead: false,    // try FAST_READ (0x3A) — fewer commands, unsupported on some tags
+  debug: false        // emit raw frames through the 'log' event
+})
+```
+
+`PN532.isSupported()` returns a boolean. `PN532.unsupportedReason` returns a human-readable
+explanation of why it is unavailable (insecure context, wrong browser), or `null` if it works.
+
+### Connection
+
+| Method | Description |
+| --- | --- |
+| `connect()` | Probe already-permitted ports, connect to the first PN532 found |
+| `requestDevice()` | Show the browser device picker, then connect (call from a user gesture) |
+| `disconnect()` | Stop scanning and release the port |
+| `destroy()` | Disconnect and remove all listeners |
+
+### Scanning
+
+| Method | Description |
+| --- | --- |
+| `startScan()` / `stopScan()` | Continuous polling; emits `card` and `cardlost` |
+| `waitForCard({timeout})` | Resolve with the next tag seen, or `null` on timeout |
+| `scanOnce({timeout})` | Wait for a tag and read it in one call |
+
+### Read / write
+
+| Method | Description |
+| --- | --- |
+| `read()` | → `{ ndef, records, text, raw, missing }` |
+| `readText()` | Shorthand returning just the string |
+| `writeText(text, {lang})` | Write an NDEF text record |
+| `writeUri(uri)` | Write an NDEF URI record (prefix-compressed) |
+| `writeMime(type, content)` | Write an NDEF MIME record |
+| `writePlain(text)` | Write raw bytes without NDEF wrapping |
+| `format()` | Write CC + empty NDEF TLV to an NTAG/Ultralight |
+
+Every write is verified by reading the data back from the tag.
+
+On Mifare Classic, pass the starting block: `read({ block: 4 })`, `writeText(t, { block: 4 })`.
+
+### Low level
+
+`transceive("30 04", { mode: 'dx' | 'thru' })` — raw NfcA command, CRC added by the PN532.
+`readMemory(card, start, minBytes)` · `writeMemory(card, start, data)` · `getVersion()` · `resetField()`
+
+Static helpers: `PN532.hex`, `PN532.parseHex`, `PN532.parseNdef`, `PN532.decodePlain`,
+`PN532.encodeText`, `PN532.encodeUri`, `PN532.encodeMime`.
+
+### Events
+
+`card` · `cardlost` · `connect` · `connecting` · `disconnect` · `needsdevice` · `notfound` ·
+`unsupported` · `write` · `format` · `error` · `log`
+
+A `card` listener may return a promise — the library awaits it before resuming the scan loop,
+so calling `await nfc.read()` inside the handler is safe and will not drop the tag selection.
+
+`log` emits `{ level, message }` where level is `info` / `warn` / `error` / `debug`. The library
+never writes to the console or the page; displaying messages is entirely up to the caller.
+
+### The card object
+
+```js
+{
+  uid, uidHex, atqa, atqaHex, sak,
+  tech,        // "NfcA · Ultralight/NTAG (ISO14443-3A)"
+  family,      // 'ul' | 'classic' | 'iso4' | 'unknown'
+  product,     // "NTAG215"
+  capacity,    // user memory in bytes
+  ndefReady, readOnly,
+  text, records, ndef, raw   // present when autoRead is enabled
+}
+```
+
+## Supported tags
+
+NTAG213/215/216, Ultralight and Ultralight EV1, Mifare Classic 1K/4K/Mini (default `FF…FF` key).
+ISO14443-4 tags (DESFire and similar) are detected and reported, but block read/write is not
+supported for them.
+
+## Notes
+
+Log messages and source comments are written in Turkish. The public API, event names and this
+document are in English.
