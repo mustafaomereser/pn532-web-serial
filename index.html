@@ -407,8 +407,8 @@
         </div>
     </div>
 
-    <script src="pn532-usb.js?v=2"></script>
-    <script src="pn532.js?v=2"></script>
+    <script src="pn532-usb.js?v=4"></script>
+    <script src="pn532.js?v=4"></script>
     <script>
         'use strict';
 
@@ -447,7 +447,10 @@
         nfc.on('connect', info => {
             const yol = info.transport === 'usb' ? ` · WebUSB/${info.bridge || '?'}` : '';
             setStatus(`Bağlı — PN532 v${info.version} @ ${info.baudRate}${yol}`, 'on');
-            $('portHint').textContent = 'Cihaz hatırlanıyor; sayfayı her açtığında otomatik bağlanacak.';
+            $('portHint').textContent = info.transport === 'usb'
+                ? 'Bağlı. Kabloyu çıkarmadığın sürece sayfa yenilense de kendiliğinden bağlanır.'
+                : 'Cihaz hatırlanıyor; sayfayı her açtığında otomatik bağlanacak.';
+            $('btnPick').classList.add('ghost');
             $('btnDisconnect').disabled = false;
             log('🚀 Hazır. Kartı okuyucuya yaklaştır.', 'i');
             nfc.startScan();
@@ -459,15 +462,34 @@
             $('cardInfo').style.display = 'none';
         });
 
+        // Android'de USB izni cihaz her fişten çekildiğinde düşer ve WebUSB'nin
+        // 'connect' olayı da yalnızca izinli cihazlar için gelir — yani izin
+        // düştüğünde otomatik algılama zinciri kopuyor. Sayfaya her dönüşte
+        // sessizce bir kez deneniyor: izin duruyorsa kullanıcı hiç uğraşmıyor.
+        let denemeKilidi = false;
+        async function sessizDene() {
+            if (document.hidden || nfc.port || denemeKilidi) return;
+            denemeKilidi = true;
+            try { await nfc.connect(); } catch (e) { /* yok say */ }
+            finally { denemeKilidi = false; }
+        }
+        document.addEventListener('visibilitychange', sessizDene);
+        window.addEventListener('focus', sessizDene);
+
         nfc.on('needsdevice', () => {
-            setStatus('Cihaz seçilmemiş', '');
-            $('portHint').textContent = 'Henüz izin verilmiş bir cihaz yok. "Cihaz Seç" ile PN532 portunu bir kez seç.';
+            setStatus('İzin gerekiyor', '');
+            // İzin düştüğünde tek yapılacak iş bu düğme — öne çıkarılıyor
+            $('btnPick').classList.remove('ghost');
+            $('portHint').textContent = nfc.transportKind === 'usb'
+                ? 'Android, USB cihazı her fişten çekildiğinde izni düşürüyor (işletim sistemi kuralı, sayfadan aşılamıyor). ' +
+                  'Kabloyu taktıysan "Cihaz Seç" ile bir kez izin ver — kablo takılı kaldığı sürece sayfa yenilense de bağlı kalır.'
+                : 'Henüz izin verilmiş bir cihaz yok. "Cihaz Seç" ile PN532 portunu bir kez seç.';
         });
 
         nfc.on('notfound', () => setStatus('PN532 bulunamadı', ''));
 
         nfc.on('unsupported', neden => {
-            setStatus('Web Serial kullanılamıyor', '');
+            setStatus('Bağlantı arayüzü kullanılamıyor', '');
             log('❌ ' + esc(neden), 'e');
             $('btnPick').disabled = true;
         });

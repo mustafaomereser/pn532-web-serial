@@ -767,15 +767,25 @@
                 return false;
             }
 
+            // Dinleyiciler ilk bağlantıyı BEKLEMEDEN kurulur: izin verilmiş ama
+            // henüz takılı olmayan bir cihaz sonradan takıldığında kendiliğinden
+            // bağlanabilsin diye.
+            this._bindHardwareEvents();
+
             this._connecting = true;
             try {
                 const adaylar = secilenPort ? [secilenPort] : await be.getPorts();
 
                 if (!adaylar.length) {
-                    this.log('Henüz izin verilmiş bir cihaz yok. requestDevice() ile bir kez seç.', 'warn');
+                    this.log(be.kind === 'usb'
+                        ? 'İzin verilmiş USB cihazı görünmüyor. Cihaz takılı değilse takınca kendiliğinden denenir; ' +
+                          'takılıysa "Cihaz Seç" ile izni yeniden ver (Android, cihaz her fişten çekildiğinde izni düşürür).'
+                        : 'Henüz izin verilmiş bir cihaz yok. requestDevice() ile bir kez seç.', 'warn');
                     this.emit('needsdevice');
                     return false;
                 }
+
+                this._dbg(`${be.label}: ${adaylar.length} aday cihaz`);
 
                 this.emit('connecting');
 
