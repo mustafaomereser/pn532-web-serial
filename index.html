@@ -249,7 +249,18 @@
                 <div class="spacer"></div>
                 <button id="btnRetry" class="ghost">Yeniden Bağlan</button>
                 <button id="btnPick" class="ghost">Cihaz Seç</button>
+                <button id="btnDiag" class="ghost" style="display:none">USB Tanılama</button>
                 <button id="btnDisconnect" class="ghost" disabled>Bağlantıyı Kes</button>
+            </div>
+            <div class="row" style="margin-top:10px">
+                <label class="field">Taşıma
+                    <select id="transport">
+                        <option value="auto">Otomatik</option>
+                        <option value="serial">Web Serial</option>
+                        <option value="usb">WebUSB (mobil)</option>
+                    </select>
+                </label>
+                <span class="muted" id="transportHint"></span>
             </div>
             <div class="muted" style="margin-top:8px" id="portHint">
                 İlk kullanımda cihazı bir kez seçmen gerekiyor (tarayıcı güvenlik kuralı). Sonrasında her açılışta kendiliğinden bağlanır.
@@ -396,7 +407,8 @@
         </div>
     </div>
 
-    <script src="pn532.js"></script>
+    <script src="pn532-usb.js?v=2"></script>
+    <script src="pn532.js?v=2"></script>
     <script>
         'use strict';
 
@@ -433,7 +445,8 @@
         nfc.on('connecting', () => setStatus('Bağlanıyor...', 'busy'));
 
         nfc.on('connect', info => {
-            setStatus(`Bağlı — PN532 v${info.version} @ ${info.baudRate}`, 'on');
+            const yol = info.transport === 'usb' ? ` · WebUSB/${info.bridge || '?'}` : '';
+            setStatus(`Bağlı — PN532 v${info.version} @ ${info.baudRate}${yol}`, 'on');
             $('portHint').textContent = 'Cihaz hatırlanıyor; sayfayı her açtığında otomatik bağlanacak.';
             $('btnDisconnect').disabled = false;
             log('🚀 Hazır. Kartı okuyucuya yaklaştır.', 'i');
@@ -572,6 +585,32 @@
         });
 
         $('btnPick').addEventListener('click', () => nfc.requestDevice());
+
+        $('btnDiag').addEventListener('click', async () => {
+            const d = await PN532UsbSerial.diagnose();
+
+            log('<br>🔧 <b>USB Tanılama</b>', 'i');
+            log(`  güvenli bağlam : ${d.secureContext ? 'evet' : 'HAYIR — https:// şart'}`, d.secureContext ? '' : 'e');
+            log(`  protokol       : ${esc(d.protocol)}`);
+            log(`  navigator.serial: ${d.hasSerial ? 'var' : 'yok'}`);
+            log(`  navigator.usb   : ${d.hasUsb ? 'var' : 'YOK — bu tarayıcıda WebUSB desteklenmiyor'}`, d.hasUsb ? '' : 'e');
+            if (d.error) log(`  getDevices hata : ${esc(d.error)}`, 'e');
+
+            if (!d.granted.length) {
+                log('  izinli cihaz    : yok', 'w');
+                log('  ⚠️ Seçim listesi de boşsa sorun sayfada değil, Android tarafında:', 'w');
+                log('     1) Kablo OTG mi? Düz şarj kablosu veri hattı taşımaz.', 'w');
+                log('     2) Telefon USB host destekliyor mu (bazı modellerde yok)?', 'w');
+                log('     3) PN532 modülünün LED\'i yanıyor mu? Yanmıyorsa telefon yeterli akım veremiyor,', 'w');
+                log('        harici beslemeli OTG hub gerekir.', 'w');
+                log('     4) Başka bir uygulama (seri terminal vb.) cihazı tutuyor olabilir, kapat.', 'w');
+            } else {
+                log(`  izinli cihaz    : ${d.granted.length}`, 'i');
+                d.granted.forEach(c =>
+                    log(`     ${c.vid}:${c.pid}  ${esc(c.name)} — ${esc(c.maker)} (class ${c.deviceClass})`, 'd'));
+            }
+            log(`  UA: ${esc(d.userAgent)}`, 'dbg');
+        });
         $('btnDisconnect').addEventListener('click', () => nfc.disconnect());
         $('btnClear').addEventListener('click', () => logDiv.innerHTML = '');
 
@@ -612,6 +651,38 @@
         });
 
         /* ---- Başlat ---- */
+
+        const VAR_OLAN = PN532.availableTransports();
+
+        function taşımaGoster() {
+            const k = nfc.transportKind;
+            $('btnDiag').style.display = VAR_OLAN.includes('usb') ? '' : 'none';
+            $('transportHint').textContent =
+                `etkin: ${k === 'usb' ? 'WebUSB' : k === 'serial' ? 'Web Serial' : 'yok'}` +
+                ` · bu tarayıcıda: ${VAR_OLAN.join(', ') || 'hiçbiri'}`;
+
+            if (k === 'usb') {
+                $('portHint').textContent =
+                    'WebUSB kullanılıyor. Telefonu OTG kablosuyla bağla, "Cihaz Seç" ile USB-TTL köprüsünü ver ' +
+                    '(liste filtresizdir, tüm USB cihazları görünür). Boş geliyorsa "USB Tanılama"ya bak.';
+            }
+        }
+
+        // Android'de navigator.serial var ama port listesi çoğu köprüde boş
+        // geliyor; kütüphane orada kendiliğinden WebUSB'ye geçiyor. Yine de
+        // seçim elle değiştirilebilsin diye açıkta bırakıldı.
+        $('transport').addEventListener('change', async function () {
+            await nfc.setTransport(this.value);
+            log(`↻ Taşıma: ${esc(this.value)} — etkin: ${nfc.transportKind || 'yok'}`, 'i');
+            taşımaGoster();
+            nfc.connect();
+        });
+
+        if (typeof PN532UsbSerial === 'undefined')
+            log('⚠️ pn532-usb.js yüklenmedi — WebUSB yedeği devre dışı.', 'w');
+
+        taşımaGoster();
+        log(`🔌 Taşıma: ${nfc.transportKind || 'yok'} (kullanılabilir: ${VAR_OLAN.join(', ') || 'hiçbiri'})`, 'i');
 
         log('Cihaz aranıyor...');
         nfc.connect(); // izin verilmiş port varsa sormadan bağlanır

@@ -7,6 +7,10 @@
  * Gereksinim: Chrome/Edge + secure context (https:// veya http://localhost)
  * Modül bağlantısı: HSU (UART), switch OFF-OFF, 115200 baud, TX-RX çapraz.
  *
+ * Taşıma: masaüstünde Web Serial. Android'de navigator.serial olmadığı için
+ * pn532-usb.js yüklüyse WebUSB'ye düşer (aynı port arayüzü, USB-TTL çipini
+ * kendimiz sürüyoruz). transport: 'serial' | 'usb' | 'auto' ile zorlanabilir.
+ *
  *   const nfc = new PN532();
  *   nfc.on('card', c => console.log(c.uidHex, c.text));
  *   await nfc.connect();          // izinli port varsa sormadan bağlanır
@@ -138,6 +142,61 @@
         'urn:epc:tag:', 'urn:epc:pat:', 'urn:epc:raw:', 'urn:epc:', 'urn:nfc:'];
 
     const TNF_NAMES = ['Boş', 'NFC Forum tipi', 'MIME', 'Mutlak URI', 'Harici tip', 'Bilinmeyen', 'Parça'];
+
+    /* ===================================================================
+       Taşıma seçimi
+       Web Serial masaüstünde var, Android'de yok. pn532-usb.js yüklüyse
+       WebUSB kabuğu aynı port yüzeyini sağlar; ikisi de aynı şekilde kullanılır.
+       =================================================================== */
+
+    function usbModule() {
+        const g = typeof self !== 'undefined' ? self : (typeof globalThis !== 'undefined' ? globalThis : null);
+        const m = g && g.PN532UsbSerial;
+        return m && m.isSupported() ? m : null;
+    }
+
+    function hasSerial() {
+        return typeof navigator !== 'undefined' && 'serial' in navigator;
+    }
+
+    function serialBackend() {
+        return {
+            kind: 'serial',
+            label: 'Web Serial',
+            getPorts: () => navigator.serial.getPorts(),
+            requestPort: () => navigator.serial.requestPort(),
+            target: navigator.serial
+        };
+    }
+
+    function usbBackend(m) {
+        return {
+            kind: 'usb',
+            label: 'WebUSB',
+            getPorts: () => m.getPorts(),
+            requestPort: opts => m.requestPort(opts),
+            target: m.target
+        };
+    }
+
+    function isAndroid() {
+        return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+    }
+
+    // transport: 'serial' | 'usb' | 'auto'
+    function resolveBackend(transport) {
+        const m = usbModule();
+
+        if (transport === 'serial') return hasSerial() ? serialBackend() : null;
+        if (transport === 'usb') return m ? usbBackend(m) : null;
+
+        // auto: Android'de navigator.serial artık VAR ama port listesi çoğu
+        // USB-TTL köprüsünde boş geliyor — orada WebUSB'yi kendimiz sürmek
+        // tek çalışan yol. Masaüstünde Web Serial olgun, o tercih edilir.
+        if (isAndroid() && m) return usbBackend(m);
+        if (hasSerial()) return serialBackend();
+        return m ? usbBackend(m) : null;
+    }
 
     const PRODUCT_BY_SIZE = {
         48: 'Ultralight EV1 (MF0UL11)', 128: 'Ultralight EV1 (MF0UL21)',
@@ -353,6 +412,7 @@
             this.scanInterval = o.scanInterval || 60; // kart yokken turlar arası bekleme (ms)
             this.idleInterval = o.idleInterval || 250;// aynı kart alanda dururken bekleme (ms)
             this.fastRead = !!o.fastRead;             // FAST_READ (0x3A) dene — hızlı ama bazı kartlarda seçimi düşürür
+            this.transport = o.transport || 'auto';   // 'serial' | 'usb' | 'auto'
 
             this.port = null;
             this.info = null;      // {ic, version, baudRate}
@@ -372,19 +432,61 @@
             this._listeners = Object.create(null);
             this._onConnectHW = null;
             this._onDisconnectHW = null;
+            this._backend = null;
+            this._hwTarget = null;
         }
 
         static isSupported() {
-            return typeof navigator !== 'undefined' && 'serial' in navigator;
+            return !!resolveBackend('auto');
         }
 
         static get unsupportedReason() {
             if (typeof navigator === 'undefined') return 'Tarayıcı ortamı yok.';
             if (typeof window !== 'undefined' && !window.isSecureContext)
                 return 'Sayfa güvenli bağlamda değil. https:// ya da http://localhost üzerinden aç (file:// çalışmaz).';
-            if (!('serial' in navigator))
-                return 'Bu tarayıcı Web Serial API desteklemiyor. Chrome ya da Edge kullan.';
-            return null;
+            if (resolveBackend('auto')) return null;
+
+            if (typeof navigator !== 'undefined' && navigator.usb)
+                return 'Web Serial yok; WebUSB var ama pn532-usb.js yüklenmemiş. pn532.js\'ten önce onu da ekle.';
+            return 'Bu tarayıcı ne Web Serial ne WebUSB destekliyor. Masaüstünde Chrome/Edge, Android\'de Chrome kullan (iOS desteklemiyor).';
+        }
+
+        /** Bu örneğin kullandığı taşıma: 'serial' | 'usb' | null. */
+        get transportKind() {
+            const b = this._backend || resolveBackend(this.transport);
+            return b ? b.kind : null;
+        }
+
+        _resolve() {
+            if (!this._backend) this._backend = resolveBackend(this.transport);
+            return this._backend;
+        }
+
+        /** Hangi taşımaların bu tarayıcıda kullanılabildiği. */
+        static availableTransports() {
+            const v = [];
+            if (hasSerial()) v.push('serial');
+            if (usbModule()) v.push('usb');
+            return v;
+        }
+
+        /**
+         * Taşımayı elle değiştir ('serial' | 'usb' | 'auto'). Açık bağlantı
+         * kapatılır; sonra connect()/requestDevice() yeni taşımayı kullanır.
+         */
+        async setTransport(kind) {
+            if (kind === this.transport && this._backend) return this.transportKind;
+
+            if (this.port) await this.disconnect();
+            if (this._onConnectHW && this._hwTarget) {
+                this._hwTarget.removeEventListener('connect', this._onConnectHW);
+                this._hwTarget.removeEventListener('disconnect', this._onDisconnectHW);
+                this._onConnectHW = this._onDisconnectHW = this._hwTarget = null;
+            }
+
+            this.transport = kind || 'auto';
+            this._backend = null;
+            return this.transportKind;
         }
 
         /* ---- Olaylar ---- */
@@ -657,9 +759,17 @@
             if (neden) { this.log(neden, 'error'); this.emit('unsupported', neden); return false; }
             if (this._connecting || this.port) return !!this.port;
 
+            const be = this._resolve();
+            if (!be) {
+                const m = `İstenen taşıma (${this.transport}) bu tarayıcıda yok.`;
+                this.log(m, 'error');
+                this.emit('unsupported', m);
+                return false;
+            }
+
             this._connecting = true;
             try {
-                const adaylar = secilenPort ? [secilenPort] : await navigator.serial.getPorts();
+                const adaylar = secilenPort ? [secilenPort] : await be.getPorts();
 
                 if (!adaylar.length) {
                     this.log('Henüz izin verilmiş bir cihaz yok. requestDevice() ile bir kez seç.', 'warn');
@@ -686,8 +796,13 @@
                     // MaxRetries: kart yokken InListPassiveTarget hemen dönsün
                     await this._silent([0xD4, 0x32, 0x05, 0x00, 0x00, 0x01], 1000);
 
-                    this.info = { ic: fw[1], version: `${fw[2]}.${fw[3]}`, baudRate: baud };
-                    this.log(`PN532 bulundu — IC 0x${HEX_TAB[fw[1]]}, sürüm ${this.info.version}`, 'info');
+                    this.info = {
+                        ic: fw[1], version: `${fw[2]}.${fw[3]}`, baudRate: baud,
+                        transport: be.kind,
+                        bridge: aday.driver || null // WebUSB'de sürülen çip: ch340 / cp210x / ftdi / cdc
+                    };
+                    this.log(`PN532 bulundu — IC 0x${HEX_TAB[fw[1]]}, sürüm ${this.info.version}` +
+                        ` (${be.label}${aday.driver ? ' · ' + aday.driver : ''})`, 'info');
 
                     this._bindHardwareEvents();
                     this.emit('connect', this.info);
@@ -705,16 +820,35 @@
             }
         }
 
-        /** Tarayıcıya cihaz seçtirip bağlanır (kullanıcı hareketi içinden çağrılmalı). */
-        async requestDevice() {
+        /**
+         * Tarayıcıya cihaz seçtirip bağlanır (kullanıcı hareketi içinden çağrılmalı).
+         * @param {{any?: boolean}} [opts] - WebUSB'de any:true filtresiz liste gösterir
+         */
+        async requestDevice(opts) {
             const neden = PN532.unsupportedReason;
             if (neden) { this.log(neden, 'error'); this.emit('unsupported', neden); return false; }
 
+            const be = this._resolve();
+            if (!be) return false;
+
             let p;
             try {
-                p = await navigator.serial.requestPort();
+                p = await be.requestPort(opts);
             } catch (e) {
-                return false; // kullanıcı vazgeçti
+                // NotFoundError hem "vazgeçti" hem "listede hiçbir şey yoktu"
+                // demek — ayırt edilemiyor, o yüzden ipucu veriliyor.
+                if (e.name === 'NotFoundError') {
+                    this.log('Cihaz seçilmedi. Liste boş geldiyse: ' + (be.kind === 'usb'
+                        ? 'OTG kablosunun veri taşıdığını ve telefonun USB host modunda olduğunu doğrula, sonra "USB Tanılama"ya bak.'
+                        : 'köprü sürücüsü kurulu mu bak.'), 'warn');
+                } else if (e.name === 'SecurityError') {
+                    this.log('Tarayıcı erişimi engelledi (SecurityError). Sayfa https:// olmalı ve seçim ' +
+                        'doğrudan bir tıklama içinden çağrılmalı.', 'error');
+                } else {
+                    this.log(`Cihaz seçimi başarısız: ${e.name} — ${e.message}`, 'error');
+                }
+                this.emit('requestfailed', e);
+                return false;
             }
 
             if (this.port) await this.disconnect();
@@ -760,6 +894,9 @@
         _bindHardwareEvents() {
             if (this._onConnectHW) return;
 
+            const be = this._resolve();
+            if (!be || !be.target || !be.target.addEventListener) return;
+
             this._onConnectHW = async () => {
                 this.log('Cihaz takıldı, bağlanılıyor...', 'info');
                 this.stopScan();
@@ -778,16 +915,17 @@
                 this.emit('disconnect');
             };
 
-            navigator.serial.addEventListener('connect', this._onConnectHW);
-            navigator.serial.addEventListener('disconnect', this._onDisconnectHW);
+            be.target.addEventListener('connect', this._onConnectHW);
+            be.target.addEventListener('disconnect', this._onDisconnectHW);
+            this._hwTarget = be.target;
         }
 
         /** Dinleyicileri bırak — sayfa/bileşen kapanırken çağır. */
         async destroy() {
-            if (this._onConnectHW) {
-                navigator.serial.removeEventListener('connect', this._onConnectHW);
-                navigator.serial.removeEventListener('disconnect', this._onDisconnectHW);
-                this._onConnectHW = this._onDisconnectHW = null;
+            if (this._onConnectHW && this._hwTarget) {
+                this._hwTarget.removeEventListener('connect', this._onConnectHW);
+                this._hwTarget.removeEventListener('disconnect', this._onDisconnectHW);
+                this._onConnectHW = this._onDisconnectHW = this._hwTarget = null;
             }
             await this.disconnect();
             this._listeners = Object.create(null);
