@@ -30,8 +30,45 @@
         }
 
         .wrap {
-            max-width: 900px;
+            max-width: 1320px;
             margin: 0 auto;
+        }
+
+        /* Sol sütun kontroller, sağ sütun günlük. Günlük yapışkan: sol taraf
+           büyüyüp küçülürken (kart geldi/gitti) günlüğün yeri kaymıyor. */
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(380px, 500px);
+            gap: 14px;
+            align-items: start;
+        }
+
+        .col-log {
+            position: sticky;
+            top: 24px;
+        }
+
+        /* Kart ekranın kalanını kaplasın, içindeki günlük de kalan boşluğu —
+           böylece sayfa değil yalnızca günlük kayar. */
+        .col-log .card {
+            height: calc(100vh - 48px);
+            display: flex;
+            flex-direction: column;
+            margin-bottom: 0;
+        }
+
+        @media (max-width: 1080px) {
+            .layout {
+                grid-template-columns: minmax(0, 1fr);
+            }
+
+            .col-log {
+                position: static;
+            }
+
+            .col-log .card {
+                height: auto;
+            }
         }
 
         h1 {
@@ -201,8 +238,8 @@
             color: #35d94a;
             padding: 16px;
             border-radius: 10px;
-            min-height: 260px;
-            max-height: 55vh;
+            flex: 1;
+            min-height: 0;
             overflow-y: auto;
             white-space: pre-wrap;
             word-break: break-word;
@@ -235,6 +272,32 @@
             color: #7a7a90;
             font-size: 11.5px;
         }
+
+        @media (max-width: 1080px) {
+            #log {
+                height: 50vh;
+                flex: none;
+            }
+        }
+
+        /* Kart yokken panel gizlenmiyor, soluklaşıyor — düzen yerinde kalıyor */
+        #cardInfo.idle {
+            opacity: .55;
+        }
+
+        .chip {
+            font-size: 11px;
+            font-weight: 600;
+            padding: 3px 9px;
+            border-radius: 999px;
+            background: #ececf3;
+            color: #55556b;
+        }
+
+        #cardInfo:not(.idle) .chip {
+            background: #dcfce7;
+            color: var(--ok);
+        }
     </style>
 </head>
 
@@ -242,6 +305,9 @@
     <div class="wrap">
         <h1>PN532 — NfcA &amp; NDEF İstasyonu</h1>
         <p class="sub">HSU (UART) / 115200 baud · Bağlantı: GND-GND, VCC-5V, TXD-RXD, RXD-TXD · Switchler OFF-OFF</p>
+
+        <div class="layout">
+        <div class="col-main">
 
         <div class="card">
             <div class="row">
@@ -267,8 +333,11 @@
             </div>
         </div>
 
-        <div class="card" id="cardInfo" style="display:none">
-            <h3>Kart Bilgisi</h3>
+        <div class="card idle" id="cardInfo">
+            <div class="row" style="margin-bottom:12px">
+                <h3 style="margin:0">Kart Bilgisi</h3>
+                <span class="chip" id="cardState">kart bekleniyor</span>
+            </div>
             <table class="info">
                 <tr>
                     <td>UID</td>
@@ -301,6 +370,10 @@
                 <tr>
                     <td>Kilit</td>
                     <td id="iLock">—</td>
+                </tr>
+                <tr>
+                    <td>Parola</td>
+                    <td id="iPwd">—</td>
                 </tr>
             </table>
         </div>
@@ -480,21 +553,26 @@
             </div>
         </div>
 
-        <div class="card">
-            <div class="row" style="margin-bottom:10px">
-                <h3 style="margin:0">Günlük</h3>
-                <label class="field" style="margin-left:10px">
+        </div><!-- /col-main -->
+
+        <aside class="col-log">
+            <div class="card" style="margin-bottom:0">
+                <div class="row" style="margin-bottom:10px">
+                    <h3 style="margin:0">Günlük</h3>
+                    <div class="spacer"></div>
+                    <button id="btnClear" class="ghost">Temizle</button>
+                </div>
+                <label class="field" style="margin-bottom:10px">
                     <input type="checkbox" id="debugMode"> Teşhis modu (ham çerçeveler)
                 </label>
-                <div class="spacer"></div>
-                <button id="btnClear" class="ghost">Temizle</button>
+                <div id="log"></div>
             </div>
-            <div id="log"></div>
-        </div>
+        </aside>
+        </div><!-- /layout -->
     </div>
 
-    <script src="pn532-usb.js?v=5"></script>
-    <script src="pn532.js?v=5"></script>
+    <script src="pn532-usb.js?v=7"></script>
+    <script src="pn532.js?v=7"></script>
     <script>
         'use strict';
 
@@ -507,11 +585,26 @@
         // Kütüphanenin log seviyeleri -> CSS sınıfları
         const LOG_CLASS = { info: 'i', warn: 'w', error: 'e', debug: 'dbg', data: 'd' };
 
+        // Aynı satır arka arkaya gelirse (odak değişiminde tekrarlanan bağlantı
+        // denemeleri gibi) yenisi eklenmez, sayaç artar — günlük okunur kalsın
+        let sonSatir = null, sonMesaj = null, tekrar = 1;
+
         function log(msg, cls) {
+            if (msg === sonMesaj && sonSatir && sonSatir.parentNode === logDiv) {
+                tekrar++;
+                sonSatir.innerHTML = msg + ` <span class="muted">×${tekrar}</span>`;
+                logDiv.scrollTop = logDiv.scrollHeight;
+                return;
+            }
+
             const el = document.createElement('div');
             if (cls) el.className = cls;
             el.innerHTML = msg;
             logDiv.appendChild(el);
+
+            sonSatir = el;
+            sonMesaj = msg;
+            tekrar = 1;
             logDiv.scrollTop = logDiv.scrollHeight;
         }
 
@@ -545,7 +638,7 @@
         nfc.on('disconnect', () => {
             setStatus('Cihaz bağlı değil', '');
             $('btnDisconnect').disabled = true;
-            $('cardInfo').style.display = 'none';
+            kartPaneliBosalt('cihaz bağlı değil');
         });
 
         // Android'de USB izni cihaz her fişten çekildiğinde düşer ve WebUSB'nin
@@ -580,7 +673,7 @@
             $('btnPick').disabled = true;
         });
 
-        nfc.on('cardlost', () => $('cardInfo').style.display = 'none');
+        nfc.on('cardlost', () => kartPaneliBosalt('kart çekildi'));
 
         nfc.on('card', async card => {
             log(`<br>🎯 Kart algılandı — UID: <b>${card.uidHex}</b>`);
@@ -595,10 +688,24 @@
             } catch (e) {
                 log('❌ ' + esc(e.message), 'e');
             }
+
+            // Kilit ve parola satırları sessizce tazelenir; kart çekilmişse
+            // sorun değil, bir sonraki okutmada dolar
+            try { await kilitDurumu(card, true); } catch (e) { /* yok say */ }
         });
 
+        // Panel hiç gizlenmiyor: kart gelip gidince sayfa boyu değişmesin,
+        // sağdaki günlük yerinden oynamasın diye alanlar boşaltılıyor.
+        function kartPaneliBosalt(durum) {
+            $('cardInfo').classList.add('idle');
+            $('cardState').textContent = durum || 'kart bekleniyor';
+            ['iUid', 'iAtqa', 'iSak', 'iTech', 'iProduct', 'iSize', 'iNdef', 'iLock', 'iPwd']
+                .forEach(id => $(id).textContent = '—');
+        }
+
         function kartPaneliDoldur(card) {
-            $('cardInfo').style.display = '';
+            $('cardInfo').classList.remove('idle');
+            $('cardState').textContent = 'alanda';
             $('iUid').textContent = `${card.uidHex}  (${card.uid.length} bayt)`;
             $('iAtqa').textContent = card.atqaHex;
             $('iSak').textContent = '0x' + card.sak.toString(16).padStart(2, '0').toUpperCase();
@@ -661,37 +768,61 @@
 
         const EVET_HAYIR = v => v ? 'evet' : 'hayır';
 
-        async function kilitDurumu(card) {
-            const d = await nfc.lockStatus({ card, block: blokNo() });
-
-            log('<br>🔒 <b>Kilit durumu</b>', 'i');
-
+        // Kart Bilgisi'ndeki Kilit / Parola satırlarını doldur
+        function kilitSatirlari(d) {
             if (d.family === 'classic') {
-                log(`  sektör ${d.sector} (blok ${d.trailer}) erişim bitleri: ${d.accessHex}`, 'd');
-                log(`  veri blokları salt okunur : ${EVET_HAYIR(d.readOnly)}`, d.readOnly ? 'w' : '');
                 $('iLock').textContent = d.readOnly ? `sektör ${d.sector} kilitli` : `sektör ${d.sector} açık`;
+                $('iPwd').textContent = 'Classic — sektör anahtarı (FF…FF)';
                 return;
             }
-
-            log(`  ürün                : ${esc(d.product || 'bilinmiyor')}`, 'd');
-            log(`  CC                  : ${PN532.hex(d.cc)} → salt okunur: ${EVET_HAYIR(d.ccReadOnly)}`,
-                d.ccReadOnly ? 'w' : '');
-            log(`  statik kilit (sf. 2): ${PN532.hex(d.staticLock)}`, 'd');
-            log(`  dinamik kilit       : ${d.dynamicLock ? PN532.hex(d.dynamicLock) : 'yok / okunamadı'}`, 'd');
-            log(`  parola koruması     : ${EVET_HAYIR(d.passwordProtected)}` +
-                (d.passwordProtected ? ` (sayfa 0x${d.auth0.toString(16).toUpperCase()} ve sonrası, ` +
-                    `${d.protectRead ? 'okuma+yazma' : 'yalnız yazma'})` : ''),
-                d.passwordProtected ? 'w' : '');
-            if (d.authLimit) log(`  hatalı deneme sınırı: ${d.authLimit}`, 'd');
-            if (d.cfgLocked) log('  ⚠️ CFGLCK açık — yapılandırma kalıcı olarak dondurulmuş.', 'w');
 
             const etiketler = [];
             if (d.ccReadOnly) etiketler.push('CC salt okunur');
             if (d.staticLock[0] || d.staticLock[1]) etiketler.push('statik kilit');
             if (d.dynamicLock && (d.dynamicLock[0] || d.dynamicLock[1] || d.dynamicLock[2]))
                 etiketler.push('dinamik kilit');
-            if (d.passwordProtected) etiketler.push('parolalı');
             $('iLock').textContent = etiketler.length ? etiketler.join(' · ') : 'açık';
+
+            if (!d.passwordProtected) {
+                $('iPwd').textContent = d.auth0 === null ? 'desteklenmiyor' : 'yok';
+                return;
+            }
+
+            const parcalar = [`sayfa 0x${d.auth0.toString(16).toUpperCase()}+`,
+                d.protectRead ? 'okuma+yazma' : 'yalnız yazma'];
+            if (d.authLimit) parcalar.push(`${d.authLimit} deneme hakkı`);
+            if (d.cfgLocked) parcalar.push('CFGLCK');
+            $('iPwd').textContent = '🔑 korumalı — ' + parcalar.join(' · ');
+        }
+
+        // sessiz=true iken günlüğe yazmaz, yalnızca Kart Bilgisi satırlarını tazeler
+        async function kilitDurumu(card, sessiz) {
+            const d = await nfc.lockStatus({ card, block: blokNo() });
+            const yaz = sessiz ? () => {} : log;
+
+            kilitSatirlari(d);
+
+            yaz('<br>🔒 <b>Kilit durumu</b>', 'i');
+
+            if (d.family === 'classic') {
+                yaz(`  sektör ${d.sector} (blok ${d.trailer}) erişim bitleri: ${d.accessHex}`, 'd');
+                yaz(`  veri blokları salt okunur : ${EVET_HAYIR(d.readOnly)}`, d.readOnly ? 'w' : '');
+                return d;
+            }
+
+            yaz(`  ürün                : ${esc(d.product || 'bilinmiyor')}`, 'd');
+            yaz(`  CC                  : ${PN532.hex(d.cc)} → salt okunur: ${EVET_HAYIR(d.ccReadOnly)}`,
+                d.ccReadOnly ? 'w' : '');
+            yaz(`  statik kilit (sf. 2): ${PN532.hex(d.staticLock)}`, 'd');
+            yaz(`  dinamik kilit       : ${d.dynamicLock ? PN532.hex(d.dynamicLock) : 'yok / okunamadı'}`, 'd');
+            yaz(`  parola koruması     : ${EVET_HAYIR(d.passwordProtected)}` +
+                (d.passwordProtected ? ` (sayfa 0x${d.auth0.toString(16).toUpperCase()} ve sonrası, ` +
+                    `${d.protectRead ? 'okuma+yazma' : 'yalnız yazma'})` : ''),
+                d.passwordProtected ? 'w' : '');
+            if (d.authLimit) yaz(`  hatalı deneme sınırı: ${d.authLimit}`, 'd');
+            if (d.cfgLocked) yaz('  ⚠️ CFGLCK açık — yapılandırma kalıcı olarak dondurulmuş.', 'w');
+
+            return d;
         }
 
         function parolaSecenekleri() {
@@ -770,7 +901,10 @@
             log(`  UA: ${esc(d.userAgent)}`, 'dbg');
         });
         $('btnDisconnect').addEventListener('click', () => nfc.disconnect());
-        $('btnClear').addEventListener('click', () => logDiv.innerHTML = '');
+        $('btnClear').addEventListener('click', () => {
+            logDiv.innerHTML = '';
+            sonSatir = sonMesaj = null;
+        });
 
         $('btnRetry').addEventListener('click', async () => {
             log('↻ Yeniden bağlanılıyor...', 'i');

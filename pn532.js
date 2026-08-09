@@ -653,7 +653,12 @@
                 for (const b of data) sum += b;
 
                 if (((sum + dcs) & 0xFF) !== 0) { this._deliver({ error: 'Sağlama (DCS) hatası' }); continue; }
-                if (data[0] === 0x7F) { this._deliver({ error: 'PN532 sözdizimi hatası' }); continue; }
+                // 0x7F: çip gönderdiğimiz çerçeveyi kabul etmedi. Çoğunlukla
+                // komutun o taşımada (InDataExchange) desteklenmemesi demek.
+                if (data[0] === 0x7F) {
+                    this._deliver({ error: 'PN532 çerçeveyi reddetti (0x7F sözdizimi hatası)', syntax: true });
+                    continue;
+                }
                 if (data[0] !== 0xD5) continue;
 
                 this._dbg('⬅ ' + hex(data));
@@ -666,13 +671,26 @@
             if (!p) return;
             this._pending = null;
             clearTimeout(p.timer);
-            res.error ? p.reject(new Error(res.error)) : p.resolve(res.data);
+
+            if (!res.error) return p.resolve(res.data);
+
+            const e = new Error(res.error);
+            if (res.syntax) e.syntax = true;
+            p.reject(e);
         }
 
         // Komutlar sıraya girer; üst üste çağrı "önceki komut sürüyor" hatası vermez
         // wake=true ise uyandırma dizisi çerçevenin önüne eklenip TEK yazımda gider:
         // ayrı write() çağrıları arasında bazı modüller tekrar uykuya dönüyor.
         _send(data, timeout, wake) {
+            // Tek bir undefined/negatif bayt sessizce 0'a dönüşüp karta yanlış
+            // veri yazdırabilir (Uint8Array kırpıyor) — çerçeveye hiç girmesin
+            for (let i = 0; i < data.length; i++) {
+                const b = data[i];
+                if (!Number.isInteger(b) || b < 0 || b > 255)
+                    return Promise.reject(new Error(`Geçersiz komut baytı (#${i}: ${b}) — çerçeve gönderilmedi`));
+            }
+
             const gorev = () => new Promise((resolve, reject) => {
                 if (!this._writer) return reject(new Error('Port kapalı'));
 
@@ -1471,9 +1489,10 @@
             this.log(`CC yazılıyor: ${hex(cc)} (${kullanici} bayt kullanıcı alanı)`, 'info');
 
             try {
-                await this._writeRetry(card, [0xA2, 0x03, ...cc], 'CC yazma (sayfa 3)', 3);
+                // CC baytları OR'lanır — eşitlik değil bit kontrolü yapılır
+                await this._writePage(card, 0x03, Array.from(cc), 'CC yazma (sayfa 3)', 'bits');
                 await sleep(20);
-                await this._writeRetry(card, [0xA2, 0x04, 0x03, 0x00, 0xFE, 0x00], 'Boş NDEF TLV (sayfa 4)', 4);
+                await this._writePage(card, 0x04, [0x03, 0x00, 0xFE, 0x00], 'Boş NDEF TLV (sayfa 4)', 'exact');
 
                 this._lastUid = null;
                 this.emit('format', { card });
@@ -1621,14 +1640,14 @@
             try {
                 // CC baytları tek yönlü: yazılan bitler OR'lanır, sıfırlar
                 // mevcut CC'yi bozmaz. Bu yüzden yalnız 0x0F gönderiliyor.
-                await this._writeRetry(card, [0xA2, 0x03, 0x00, 0x00, 0x00, 0x0F], 'CC salt okunur (sayfa 3)', 3);
+                await this._writePage(card, 0x03, [0x00, 0x00, 0x00, 0x0F], 'CC salt okunur (sayfa 3)', 'bits');
                 await sleep(20);
 
                 if (mode === 'full') {
                     if (layout && layout.dyn !== null) {
                         const dl = dynLockBytes(layout);
                         this.log(`Dinamik kilit baytları: ${hex(dl.slice(0, 3))} (sayfa 0x${HEX_TAB[layout.dyn]})`, 'info');
-                        await this._writeRetry(card, [0xA2, layout.dyn, ...dl], 'Dinamik kilit yazma', layout.dyn);
+                        await this._writePage(card, layout.dyn, dl, 'Dinamik kilit yazma', 'bits');
                         await sleep(20);
                     } else if (!layout) {
                         this.log('Kart ürünü tanınamadı; yalnızca statik kilit (sayfa 3-15) yazılıyor. ' +
@@ -1636,8 +1655,8 @@
                     }
 
                     // Statik kilit en sona: sayfa 3-15 kapanır, CC'ye erişim biter
-                    await this._writeRetry(card, [0xA2, 0x02, 0x00, 0x00, 0xFF, 0xFF],
-                        'Statik kilit yazma (sayfa 2)', 2);
+                    await this._writePage(card, 0x02, [0x00, 0x00, 0xFF, 0xFF],
+                        'Statik kilit yazma (sayfa 2)', 'bits');
                 }
             } catch (e) {
                 if (e.isTimeout) await this._abort();
@@ -1707,11 +1726,109 @@
             if (card.family !== 'ul') throw new Error('PWD_AUTH yalnızca NTAG21x / Ultralight EV1 kartlarda var');
 
             const p = fixedBytes(parola, 4, 'Parola');
-            const yanit = await this._ulCmd(card, [0x1B, ...p], 'PWD_AUTH', 900);
-            const pack = Array.from(yanit.slice(0, 2));
 
-            this._dbg('PWD_AUTH tamam, PACK: ' + hex(pack));
-            return { pack, packHex: hex(pack) };
+            // PWD_AUTH, FAST_READ gibi ham bir NfcA komutu: birçok PN532
+            // sürümünün InDataExchange'i 0x1B'yi tanımıyor ve çerçeveyi
+            // "sözdizimi hatası" ile reddediyor. Kart READ için dx kullansa
+            // bile burada önce InCommunicateThru denenir — _ulMethod önbelleği
+            // bu komut için bağlayıcı değil.
+            const yollar = this._ulMethod === 'thru' ? ['thru'] : ['thru', 'dx'];
+            let sonHata = null, kartHatasi = null;
+
+            for (let i = 0; i < yollar.length; i++) {
+                try {
+                    const yanit = yollar[i] === 'thru'
+                        ? await this._thru([0x1B, ...p], 'PWD_AUTH', 900)
+                        : await this._dataExchange([0x1B, ...p], 'PWD_AUTH', 900);
+
+                    const pack = Array.from(yanit.slice(0, 2));
+                    this._dbg(`PWD_AUTH (${yollar[i]}) tamam, PACK: ${hex(pack)}`);
+                    return { pack, packHex: hex(pack) };
+                } catch (e) {
+                    sonHata = e;
+                    // Çipin komutu reddetmesi (0x7F) ile kartın reddetmesi ayrı
+                    // şeyler: ikincisi olduysa teşhis odur, taşıma sorunu değil
+                    if (!e.syntax) kartHatasi = e;
+                    if (e.isTimeout) await this._abort();
+                    this._dbg(`PWD_AUTH ${yollar[i]} ile geçmedi: ${e.message}`);
+                    if (i < yollar.length - 1 && !await this._reselect(card.uid)) throw cardGoneError();
+                }
+            }
+
+            if (kartHatasi) {
+                if (/yanıt vermedi|kimlik doğrulama|CRC|zaman aşımı/i.test(kartHatasi.message))
+                    throw new Error('Parola yanlış ya da kartta parola koruması yok (PWD_AUTH reddedildi)');
+                throw kartHatasi;
+            }
+
+            throw new Error('PN532 bu firmware\'de PWD_AUTH (0x1B) komutunu geçirmiyor — ' +
+                'her iki taşıma da reddedildi. Modülün sürümü eski olabilir.');
+        }
+
+        /* ---- Tek sayfa yazma + doğrulama ----
+
+           NTAG, WRITE komutuna 4 bitlik ACK ile yanıt verir. Bazı PN532
+           sürümleri bu kısa yanıtı çözemeyip "CRC hatası" bildiriyor —
+           hâlbuki yazma karta geçmiş oluyor. Üst seviye _write() bunu veriyi
+           geri okuyarak zaten aşıyordu; kilit ve parola yazımları da aynı
+           korumayı kullanmalı, yoksa başarılı işlem hata gibi görünür.        */
+
+        _yanitBicimHatasi(e) {
+            return !e.cardGone && !e.isTimeout && /CRC|eşlik|bit sayısı|çerçeveleme/i.test(e.message);
+        }
+
+        // Kilit ve CC baytları karta OR'lanır; eşitlik değil "istenen bitler
+        // yerinde mi" diye bakılır. CFG sayfalarında ise tam eşitlik aranır.
+        async _pageCheck(card, sayfa, bayt, bitModu) {
+            try {
+                const d = await this._cardCmd(card, [0x30, sayfa], `Doğrulama okuma (sayfa ${sayfa})`, 600);
+                if (!d || d.length < 4) return false;
+
+                for (let i = 0; i < bayt.length && i < 4; i++) {
+                    if (bitModu) { if ((d[i] & bayt[i]) !== bayt[i]) return false; }
+                    else if (d[i] !== bayt[i]) return false;
+                }
+                return true;
+            } catch (e) {
+                if (e.isTimeout) await this._abort();
+                return false;
+            }
+        }
+
+        /**
+         * Tek sayfa yaz.
+         * @param {'exact'|'bits'|'assume'} dogrula
+         *   exact  — hata gelirse geri okuyup birebir eşitlik ara (CFG sayfaları)
+         *   bits   — geri okuyup istenen bitler yerinde mi bak (kilit/CC, OR'lanır)
+         *   assume — geri okunamayan sayfalar (PWD/PACK): biçim hatasını yut,
+         *            doğrulama işlemin sonunda toplu yapılır
+         */
+        async _writePage(card, sayfa, bayt, etiket, dogrula) {
+            try {
+                await this._writeRetry(card, [0xA2, sayfa, ...bayt], etiket, sayfa);
+                return;
+            } catch (e) {
+                if (e.cardGone || !this._yanitBicimHatasi(e)) throw e;
+
+                if (dogrula === 'assume') {
+                    this.log(`${e.message} — bu sayfa geri okunamıyor, sonuç işlemin sonunda doğrulanacak.`, 'warn');
+                    return;
+                }
+
+                if (!await this._pageCheck(card, sayfa, bayt, dogrula === 'bits')) throw e;
+                this.log(`${e.message} — ama sayfa geri okundu, doğru yazılmış.`, 'info');
+            }
+        }
+
+        // Yapılandırma sayfalarını oku ve eksik yanıtı erken yakala.
+        // Kısa yanıt sessizce sıfırlarla doldurulursa CFG baytları ezilir.
+        async _readCfg(card, layout) {
+            const d = await this._readRetry(card, [0x30, layout.cfg], 'Yapılandırma okuma', layout.cfg);
+            if (!d || d.length < 8)
+                throw new Error(`Yapılandırma sayfaları okunamadı (${d ? d.length : 0} bayt geldi, 8 gerekli) — ` +
+                    'kart okuma korumalı olabilir ya da temas kesilmiştir');
+
+            return { cfg0: Array.from(d.slice(0, 4)), cfg1: Array.from(d.slice(4, 8)) };
         }
 
         /**
@@ -1740,9 +1857,7 @@
             if (o.current !== undefined) await this.authenticate(o.current, { card });
 
             // Mevcut CFG korunuyor — MIRROR ayarları ve RFUI baytları ezilmesin
-            const cur = await this._readRetry(card, [0x30, layout.cfg], 'Yapılandırma okuma', layout.cfg);
-            const cfg0 = Array.from(cur.slice(0, 4));
-            const cfg1 = Array.from(cur.slice(4, 8));
+            const { cfg0, cfg1 } = await this._readCfg(card, layout);
 
             if (cfg1[0] & 0x40)
                 throw new Error('Yapılandırma CFGLCK ile kalıcı kilitlenmiş; parola değiştirilemez');
@@ -1752,19 +1867,41 @@
             access |= (o.authLimit || 0) & 0x07;
 
             try {
-                await this._writeRetry(card, [0xA2, layout.pwd, ...p], 'PWD yazma', layout.pwd);
+                // PWD ve PACK karttan geri okunamaz (hep sıfır döner) — bunlar
+                // en sonda PWD_AUTH ile birlikte doğrulanır
+                await this._writePage(card, layout.pwd, p, 'PWD yazma', 'assume');
                 await sleep(20);
-                await this._writeRetry(card, [0xA2, layout.pack, pack[0], pack[1], 0x00, 0x00], 'PACK yazma', layout.pack);
+                await this._writePage(card, layout.pack, [pack[0], pack[1], 0x00, 0x00], 'PACK yazma', 'assume');
                 await sleep(20);
-                await this._writeRetry(card, [0xA2, layout.cfg + 1, access, cfg1[1], cfg1[2], cfg1[3]],
-                    'ACCESS yazma', layout.cfg + 1);
+                await this._writePage(card, layout.cfg + 1, [access, cfg1[1], cfg1[2], cfg1[3]],
+                    'ACCESS yazma', 'exact');
                 await sleep(20);
                 // AUTH0 en sona — bu yazımla koruma yürürlüğe girer
-                await this._writeRetry(card, [0xA2, layout.cfg, cfg0[0], cfg0[1], cfg0[2], auth0],
-                    'AUTH0 yazma', layout.cfg);
+                await this._writePage(card, layout.cfg, [cfg0[0], cfg0[1], cfg0[2], auth0],
+                    'AUTH0 yazma', 'exact');
             } catch (e) {
                 if (e.isTimeout) await this._abort();
                 throw e;
+            }
+
+            // Uçtan uca doğrulama: koruma gerçekten kurulduysa kart yeni
+            // parolayı kabul etmeli ve yazdığımız PACK'i döndürmeli
+            if (auth0 <= layout.last) {
+                await sleep(30);
+                if (!await this._reselect(card.uid)) {
+                    this.log('Parola yazıldı ama kart çekildiği için doğrulanamadı — ' +
+                        'authenticate() ile kendin sına.', 'warn');
+                } else {
+                    let dogrulama = null;
+                    try { dogrulama = await this.authenticate(p, { card }); }
+                    catch (e) {
+                        throw new Error(`Parola karta işlenemedi (${e.message}). Kart hâlâ korumasız olabilir; ` +
+                            'lockStatus() ile durumu kontrol et.');
+                    }
+                    if (!bytesEq(dogrulama.pack, pack))
+                        this.log(`Uyarı: kart PACK olarak ${dogrulama.packHex} döndürdü, ` +
+                            `yazılan ${hex(pack)} idi.`, 'warn');
+                }
             }
 
             this._lastUid = null;
@@ -1790,20 +1927,18 @@
             if (parola !== undefined && parola !== null && parola !== '')
                 await this.authenticate(parola, { card });
 
-            const cur = await this._readRetry(card, [0x30, layout.cfg], 'Yapılandırma okuma', layout.cfg);
-            const cfg0 = Array.from(cur.slice(0, 4));
-            const cfg1 = Array.from(cur.slice(4, 8));
+            const { cfg0, cfg1 } = await this._readCfg(card, layout);
 
             if (cfg1[0] & 0x40)
                 throw new Error('Yapılandırma CFGLCK ile kalıcı kilitlenmiş; koruma kaldırılamaz');
 
             try {
                 // AUTH0 = 0xFF: koruma başlangıcı bellek dışına itilir, koruma kalkar
-                await this._writeRetry(card, [0xA2, layout.cfg, cfg0[0], cfg0[1], cfg0[2], 0xFF],
-                    'AUTH0 = 0xFF', layout.cfg);
+                await this._writePage(card, layout.cfg, [cfg0[0], cfg0[1], cfg0[2], 0xFF],
+                    'AUTH0 = 0xFF', 'exact');
                 await sleep(20);
-                await this._writeRetry(card, [0xA2, layout.cfg + 1, cfg1[0] & ~0x80, cfg1[1], cfg1[2], cfg1[3]],
-                    'Okuma koruması temizleme', layout.cfg + 1);
+                await this._writePage(card, layout.cfg + 1, [cfg1[0] & ~0x80, cfg1[1], cfg1[2], cfg1[3]],
+                    'Okuma koruması temizleme', 'exact');
             } catch (e) {
                 if (e.isTimeout) await this._abort();
                 throw e;
