@@ -298,12 +298,17 @@
                     <td>NDEF</td>
                     <td id="iNdef">—</td>
                 </tr>
+                <tr>
+                    <td>Kilit</td>
+                    <td id="iLock">—</td>
+                </tr>
             </table>
         </div>
 
         <div class="tabs">
             <button data-tab="read" class="on">NDEF Oku</button>
             <button data-tab="write">NDEF Yaz</button>
+            <button data-tab="lock">Kilit</button>
             <button data-tab="raw">Ham NfcA</button>
         </div>
 
@@ -368,6 +373,79 @@
             </div>
         </div>
 
+        <div class="card pane" id="pane-lock">
+            <h3>Kilitleme</h3>
+
+            <div class="row">
+                <button id="btnLockStatus" class="ghost">Kilit Durumunu Oku</button>
+                <span class="muted">Kartın kilit baytlarını, CC durumunu ve parola korumasını gösterir.</span>
+            </div>
+
+            <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
+
+            <h3 style="margin-bottom:6px">Parola koruması <span class="muted">— NTAG21x / Ultralight EV1, geri
+                    alınabilir</span></h3>
+            <div class="row" style="margin-bottom:10px">
+                <label class="field">Parola (4 bayt)
+                    <input type="text" id="pwd" value="FF FF FF FF" style="width:150px" placeholder="8 hex hane ya da 4 karakter">
+                </label>
+                <label class="field">PACK (2 bayt)
+                    <input type="text" id="pack" value="00 00" style="width:90px">
+                </label>
+                <label class="field">Başlangıç sayfası
+                    <input type="number" id="authFrom" value="4" min="0" max="255" style="width:75px">
+                </label>
+                <label class="field">
+                    <input type="checkbox" id="protectRead"> Okumayı da koru
+                </label>
+            </div>
+            <div class="row">
+                <button id="btnPwdSet">Parolayı Kur</button>
+                <button id="btnPwdAuth" class="ghost">Doğrula (PWD_AUTH)</button>
+                <button id="btnPwdRemove" class="ghost">Parolayı Kaldır</button>
+            </div>
+            <div class="muted" style="margin-top:8px">
+                Varsayılanda yalnızca yazma korunur; okuma serbest kalır. Parolayı unutursan kart bir daha
+                yazılamaz — kalıcı kilit kadar geri dönüşsüz olur.
+            </div>
+
+            <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
+
+            <h3 style="margin-bottom:6px">Kalıcı kilit <span class="muted">— NTAG / Ultralight, GERİ ALINAMAZ</span>
+            </h3>
+            <div class="row">
+                <label class="field">Kapsam
+                    <select id="lockMode">
+                        <option value="ndef">Yalnız NDEF (CC salt okunur)</option>
+                        <option value="full">Tam kilit (kilit baytları)</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <input type="checkbox" id="lockConfirm"> Geri alınamayacağını anladım
+                </label>
+                <div class="spacer"></div>
+                <button id="btnLock" disabled>Kalıcı Kilitle</button>
+            </div>
+            <div class="muted" style="margin-top:8px">
+                <b>Yalnız NDEF:</b> CC'de salt okunur işareti kurulur; kurallara uyan okuyucular yazmaz ama bellek
+                fiziksel olarak açık kalır. <b>Tam kilit:</b> statik ve dinamik kilit baytları yazılır, kart
+                donanımsal olarak salt okunur olur. İkisi de tek yönlüdür.
+            </div>
+
+            <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
+
+            <h3 style="margin-bottom:6px">Mifare Classic sektörü <span class="muted">— geri alınabilir</span></h3>
+            <div class="row">
+                <span class="muted">Yazma sekmesindeki başlangıç bloğunun sektörü kullanılır.</span>
+                <div class="spacer"></div>
+                <button id="btnClassicLock" class="ghost">Sektörü Kilitle</button>
+                <button id="btnClassicUnlock" class="ghost">Sektörü Aç</button>
+            </div>
+            <div class="muted" style="margin-top:8px">
+                Erişim bitleri A anahtarıyla (FF…FF) yazılabilir bırakılır, bu yüzden geri açılabilir.
+            </div>
+        </div>
+
         <div class="card pane" id="pane-raw">
             <h3>Ham NfcA (transceive)</h3>
             <div class="row">
@@ -407,8 +485,8 @@
         </div>
     </div>
 
-    <script src="pn532-usb.js?v=4"></script>
-    <script src="pn532.js?v=4"></script>
+    <script src="pn532-usb.js?v=5"></script>
+    <script src="pn532.js?v=5"></script>
     <script>
         'use strict';
 
@@ -521,6 +599,7 @@
             $('iSize').textContent = card.capacity ? card.capacity + ' bayt' : '—';
             $('iNdef').textContent = card.ndefReady === null ? '—'
                 : (card.ndefReady ? `Hazır${card.readOnly ? ' · salt okunur' : ''}` : 'Formatlanmamış (CC yok)');
+            $('iLock').textContent = card.readOnly ? 'CC salt okunur' : '—';
         }
 
         /* ---- İşlemler ---- */
@@ -564,6 +643,51 @@
 
             log('🎉 <b>Yazıldı ve doğrulandı.</b>');
             $('writeOnDetect').checked = false;
+        }
+
+        /* ---- Kilit ---- */
+
+        const EVET_HAYIR = v => v ? 'evet' : 'hayır';
+
+        async function kilitDurumu(card) {
+            const d = await nfc.lockStatus({ card, block: blokNo() });
+
+            log('<br>🔒 <b>Kilit durumu</b>', 'i');
+
+            if (d.family === 'classic') {
+                log(`  sektör ${d.sector} (blok ${d.trailer}) erişim bitleri: ${d.accessHex}`, 'd');
+                log(`  veri blokları salt okunur : ${EVET_HAYIR(d.readOnly)}`, d.readOnly ? 'w' : '');
+                $('iLock').textContent = d.readOnly ? `sektör ${d.sector} kilitli` : `sektör ${d.sector} açık`;
+                return;
+            }
+
+            log(`  ürün                : ${esc(d.product || 'bilinmiyor')}`, 'd');
+            log(`  CC                  : ${PN532.hex(d.cc)} → salt okunur: ${EVET_HAYIR(d.ccReadOnly)}`,
+                d.ccReadOnly ? 'w' : '');
+            log(`  statik kilit (sf. 2): ${PN532.hex(d.staticLock)}`, 'd');
+            log(`  dinamik kilit       : ${d.dynamicLock ? PN532.hex(d.dynamicLock) : 'yok / okunamadı'}`, 'd');
+            log(`  parola koruması     : ${EVET_HAYIR(d.passwordProtected)}` +
+                (d.passwordProtected ? ` (sayfa 0x${d.auth0.toString(16).toUpperCase()} ve sonrası, ` +
+                    `${d.protectRead ? 'okuma+yazma' : 'yalnız yazma'})` : ''),
+                d.passwordProtected ? 'w' : '');
+            if (d.authLimit) log(`  hatalı deneme sınırı: ${d.authLimit}`, 'd');
+            if (d.cfgLocked) log('  ⚠️ CFGLCK açık — yapılandırma kalıcı olarak dondurulmuş.', 'w');
+
+            const etiketler = [];
+            if (d.ccReadOnly) etiketler.push('CC salt okunur');
+            if (d.staticLock[0] || d.staticLock[1]) etiketler.push('statik kilit');
+            if (d.dynamicLock && (d.dynamicLock[0] || d.dynamicLock[1] || d.dynamicLock[2]))
+                etiketler.push('dinamik kilit');
+            if (d.passwordProtected) etiketler.push('parolalı');
+            $('iLock').textContent = etiketler.length ? etiketler.join(' · ') : 'açık';
+        }
+
+        function parolaSecenekleri() {
+            return {
+                pack: $('pack').value.trim() || '00 00',
+                from: parseInt($('authFrom').value, 10) || 4,
+                protectRead: $('protectRead').checked
+            };
         }
 
         // Butonla tetiklenen işlem: kartı bul, işlemi yap
@@ -645,6 +769,53 @@
         $('btnReadNow').addEventListener('click', () => elle(oku, 'Okuma'));
         $('btnWriteNow').addEventListener('click', () => elle(yaz, 'Yazma'));
         $('btnFormat').addEventListener('click', () => elle(c => nfc.format({ card: c }).then(() => log('✅ Kart NDEF formatına hazırlandı.', 'i')), 'Formatlama'));
+
+        // Kalıcı kilit düğmesi yalnızca onay kutusu işaretliyken açılır
+        $('lockConfirm').addEventListener('change', function () {
+            $('btnLock').disabled = !this.checked;
+        });
+
+        $('btnLockStatus').addEventListener('click', () => elle(kilitDurumu, 'Kilit durumu'));
+
+        $('btnLock').addEventListener('click', () => elle(async card => {
+            const mode = $('lockMode').value;
+            await nfc.lock({ card, mode });
+            log(mode === 'full'
+                ? '🔒 <b>Kart kalıcı olarak kilitlendi.</b>'
+                : '🔒 <b>NDEF salt okunur yapıldı.</b>');
+            $('lockConfirm').checked = false;
+            $('btnLock').disabled = true;
+            await kilitDurumu(card);
+        }, 'Kilitleme'));
+
+        $('btnPwdSet').addEventListener('click', () => elle(async card => {
+            await nfc.setPassword($('pwd').value, Object.assign({ card }, parolaSecenekleri()));
+            log('🔑 <b>Parola koruması kuruldu.</b> Parolayı kaybetme — kartı bir daha açamazsın.');
+            await kilitDurumu(card);
+        }, 'Parola kurma'));
+
+        $('btnPwdAuth').addEventListener('click', () => elle(async card => {
+            const r = await nfc.authenticate($('pwd').value, { card });
+            log(`🔑 Parola doğrulandı — PACK: <span class="d">${r.packHex}</span>`, 'i');
+        }, 'Parola doğrulama'));
+
+        $('btnPwdRemove').addEventListener('click', () => elle(async card => {
+            await nfc.removePassword($('pwd').value, { card });
+            log('🔓 <b>Parola koruması kaldırıldı.</b>');
+            await kilitDurumu(card);
+        }, 'Parola kaldırma'));
+
+        $('btnClassicLock').addEventListener('click', () => elle(async card => {
+            await nfc.lock({ card, block: blokNo() });
+            log('🔒 <b>Sektör yazmaya kapatıldı.</b>');
+            await kilitDurumu(card);
+        }, 'Sektör kilitleme'));
+
+        $('btnClassicUnlock').addEventListener('click', () => elle(async card => {
+            await nfc.unlock({ card, block: blokNo() });
+            log('🔓 <b>Sektör yeniden yazılabilir.</b>');
+            await kilitDurumu(card);
+        }, 'Sektör açma'));
 
         $('btnRaw').addEventListener('click', () => elle(async () => {
             const mode = $('rawMode').value;

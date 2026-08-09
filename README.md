@@ -7,7 +7,7 @@ built-in NFC radio.
 Zero dependencies, single file, never touches the DOM. Event-driven.
 
 - `pn532.js` — the library
-- `index.html` — demo station built on top of it (connect, read, write, raw NfcA console)
+- `index.html` — demo station built on top of it (connect, read, write, lock, raw NfcA console)
 
 ## Requirements
 
@@ -103,6 +103,44 @@ Every write is verified by reading the data back from the tag.
 
 On Mifare Classic, pass the starting block: `read({ block: 4 })`, `writeText(t, { block: 4 })`.
 
+### Locking
+
+Two independent mechanisms — don't confuse them.
+
+**Lock bits (NTAG/Ultralight) — one-way, cannot be undone.** Written bits are OR'ed into the
+tag; there is no path back.
+
+```js
+await nfc.lock();                  // mode 'ndef': mark CC read-only
+await nfc.lock({ mode: 'full' });  // static + dynamic lock bytes — tag becomes physically read-only
+```
+
+`'ndef'` only sets the read-only flag in the Capability Container: conforming readers refuse to
+write, but the memory itself stays open (`writeText(t, { force: true })` still gets through).
+`'full'` writes the static lock bytes (pages 3–15) and the dynamic lock bytes for the detected
+product, after which nothing on the tag can be changed again. The dynamic lock mask is derived
+from the tag's capacity, so no undefined (RFUI) bit is ever set.
+
+**Password protection (NTAG21x / Ultralight EV1) — reversible.**
+
+```js
+await nfc.setPassword('FF FF FF FF', { from: 4, protectRead: false, pack: '00 00' });
+await nfc.authenticate('FF FF FF FF');   // → { pack, packHex }
+await nfc.removePassword('FF FF FF FF');
+```
+
+The password is 4 bytes, given as hex (`"FF FF FF FF"` / `"FFFFFFFF"`) or 4 characters. `from`
+is the first protected page (`4` = the whole user area), `protectRead` extends protection from
+write-only to read+write, `authLimit` (1–7) caps failed attempts. `CFGLCK` is never set, so the
+configuration stays changeable. Lose the password and the tag is as good as permanently locked.
+
+**Mifare Classic — reversible.** `lock({ block })` / `unlock({ block })` rewrite the sector
+trailer of that block's sector: data blocks become read-only while the access bits stay writable
+with key A (`FF…FF`), which is what makes it undoable.
+
+`lockStatus()` reports what is currently set — CC flag, static and dynamic lock bytes,
+`passwordProtected`, `auth0`, `protectRead`, `cfgLocked` (or the access bits on Classic).
+
 ### Low level
 
 `transceive("30 04", { mode: 'dx' | 'thru' })` — raw NfcA command, CRC added by the PN532.
@@ -114,7 +152,7 @@ Static helpers: `PN532.hex`, `PN532.parseHex`, `PN532.parseNdef`, `PN532.decodeP
 ### Events
 
 `card` · `cardlost` · `connect` · `connecting` · `disconnect` · `needsdevice` · `notfound` ·
-`unsupported` · `write` · `format` · `error` · `log`
+`unsupported` · `write` · `format` · `lock` · `unlock` · `error` · `log`
 
 A `card` listener may return a promise — the library awaits it before resuming the scan loop,
 so calling `await nfc.read()` inside the handler is safe and will not drop the tag selection.

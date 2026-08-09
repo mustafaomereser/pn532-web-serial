@@ -204,6 +204,62 @@
     };
 
     /* ===================================================================
+       Kilitleme yerleşimi
+
+       NTAG / Ultralight EV1'de kilit ve parola sayfalarının yeri ürüne göre
+       değişir; kullanıcı alanının bitiminden hemen sonra gelirler:
+         dyn  → dinamik kilit baytları
+         cfg  → CFG0 (MIRROR/AUTH0), cfg+1 → CFG1 (ACCESS)
+         pwd  → parola (4 bayt), pack → PACK yanıtı (2 bayt)
+       dynStep: bir dinamik kilit bitinin kaç sayfayı kapattığı.
+       =================================================================== */
+
+    const UL_LAYOUT = {
+        48:  { name: 'Ultralight EV1 (MF0UL11)', last: 0x0F, dyn: null, cfg: 0x10, pwd: 0x12, pack: 0x13, dynStep: 2 },
+        128: { name: 'Ultralight EV1 (MF0UL21)', last: 0x23, dyn: 0x24, cfg: 0x25, pwd: 0x27, pack: 0x28, dynStep: 2 },
+        144: { name: 'NTAG213', last: 0x27, dyn: 0x28, cfg: 0x29, pwd: 0x2B, pack: 0x2C, dynStep: 2 },
+        504: { name: 'NTAG215', last: 0x81, dyn: 0x82, cfg: 0x83, pwd: 0x85, pack: 0x86, dynStep: 16 },
+        888: { name: 'NTAG216', last: 0xE1, dyn: 0xE2, cfg: 0xE3, pwd: 0xE5, pack: 0xE6, dynStep: 16 }
+    };
+
+    // Dinamik kilit bitlerini kapasiteden türet. Hazır bir "FF FF FF" yazmak
+    // cazip ama tanımsız (RFUI) bitlere 1 yazmak kartta belirsiz davranış
+    // demek — yalnızca gerçekten var olan sayfa kümeleri işaretlenir.
+    function dynLockBytes(layout) {
+        const kume = Math.ceil((layout.last + 1 - 16) / layout.dynStep);
+        const b = [0, 0, 0, 0];
+        for (let i = 0; i < kume && i < 16; i++) b[i >> 3] |= 1 << (i & 7);
+        return b; // bayt 2 (blok kilit bitleri) ve bayt 3 (RFUI) sıfır kalır
+    }
+
+    // Mifare Classic sektör sonu erişim baytları.
+    // RO: veri blokları A/B ile okunur, yazma yok; sonda erişim bitleri hâlâ
+    // A anahtarıyla değiştirilebilir — bu yüzden geri alınabilir.
+    const CLASSIC_ACL_RO = [0x8F, 0x07, 0x87];
+    const CLASSIC_ACL_RW = [0xFF, 0x07, 0x80]; // fabrika (transport) ayarı
+    const CLASSIC_GPB = 0x69;
+
+    // Parola 4 bayt: "FF FF FF FF" / "FFFFFFFF" hex ya da 4 karakterlik metin
+    function fixedBytes(p, n, ad) {
+        if (p == null) throw new Error(`${ad} gerekli`);
+
+        if (typeof p !== 'string' && p.length !== undefined) {
+            const a = Array.from(p, x => x & 0xFF);
+            if (a.length !== n) throw new Error(`${ad} tam ${n} bayt olmalı`);
+            return a;
+        }
+
+        const s = String(p);
+        const h = parseHex(s);
+        if (h.length === n && /^[0-9a-f\s:x]+$/i.test(s)) return h;
+
+        const b = new TextEncoder().encode(s);
+        if (b.length !== n)
+            throw new Error(`${ad} ${n} bayt olmalı — ${n * 2} hex hane ya da ${n} karakter yaz`);
+        return Array.from(b);
+    }
+
+    /* ===================================================================
        NDEF çözme
        =================================================================== */
 
@@ -1320,8 +1376,10 @@
 
             if (card.capacity && veri.length > card.capacity)
                 throw new Error(`İçerik ${veri.length} bayt, kartın alanı ${card.capacity} bayt — metni kısalt`);
-            if (card.readOnly)
-                throw new Error('Kart salt okunur olarak kilitlenmiş');
+            // CC salt okunur işaretiyle kilitlenmiş kartın belleği fiziksel
+            // olarak açık olabilir; force:true ile yine de denenebilir.
+            if (card.readOnly && !(opts && opts.force))
+                throw new Error('Kart salt okunur olarak kilitlenmiş (zorlamak için force:true)');
             if (ndefMi && card.family === 'ul' && card.cc && !card.cc.ndefReady)
                 this.log('Kartta CC yok (NDEF formatlı değil). Önce format() gerekebilir.', 'warn');
 
@@ -1410,6 +1468,337 @@
                 if (e.isTimeout) await this._abort();
                 throw e;
             }
+        }
+
+        /* ===============================================================
+           Kilitleme
+
+           İki ayrı mekanizma var, karıştırılmamalı:
+
+           1) Kilit baytları (NTAG/Ultralight) — tek yönlü. Karta yazılan
+              bitler OR'lanır, geri alınamaz. Kart fiziksel olarak salt
+              okunur olur.
+           2) Parola koruması (NTAG21x / UL EV1) — geri alınabilir. Kart
+              yazmayı (istenirse okumayı da) PWD_AUTH'suz reddeder.
+
+           Mifare Classic'te sektör sonu erişim bitleriyle çalışılır; erişim
+           bitleri A anahtarıyla yazılabilir bırakıldığı için geri alınabilir.
+           =============================================================== */
+
+        // Yapılandırma sayfalarının yerini bul. Kapasite CC'den gelmediyse
+        // GET_VERSION'a sorulur (tek sefer, sonuç karta yazılır).
+        async _ulLayout(card) {
+            if (UL_LAYOUT[card.capacity]) return UL_LAYOUT[card.capacity];
+
+            const v = await this.getVersion();
+            if (v && v.capacity) {
+                card.capacity = v.capacity;
+                if (!card.product || card.product === 'Ultralight / NTAG') card.product = v.name;
+            }
+            return UL_LAYOUT[card.capacity] || null;
+        }
+
+        /**
+         * Kartın kilit / koruma durumunu oku.
+         * @returns {Promise<Object>} aile bazlı durum nesnesi
+         */
+        async lockStatus(opts) {
+            const o = opts || {};
+            const card = o.card || this.card;
+            if (!card) throw new Error('Alanda kart yok');
+            if (card.family === 'iso4') throw new Error('ISO14443-4 kartlarda kilit durumu okunamıyor');
+
+            if (card.family === 'classic') {
+                const sektor = o.sector !== undefined ? o.sector : Math.floor(this._startBlock(card, o) / 4);
+                const trailer = sektor * 4 + 3;
+
+                await this._classicAuth(card.uid, trailer);
+                const d = await this._readRetry(card, [0x30, trailer], `Sektör sonu okuma (blok ${trailer})`, trailer);
+                const acl = Array.from(d.slice(6, 9));
+
+                return {
+                    family: 'classic', sector: sektor, trailer,
+                    access: acl, accessHex: hex(acl),
+                    readOnly: bytesEq(acl, CLASSIC_ACL_RO),
+                    reversible: true
+                };
+            }
+
+            if (card.family !== 'ul')
+                throw new Error('Kilit durumu yalnızca NTAG/Ultralight ve Mifare Classic kartlarda okunabilir');
+
+            // READ (0x30) 4 sayfa döndürür: sayfa 2 (kilit baytları) + sayfa 3 (CC)
+            const s = await this._readRetry(card, [0x30, 0x02], 'Kilit baytları (sayfa 2)', 2);
+            const cc = s.slice(4, 8);
+
+            const layout = await this._ulLayout(card);
+            const durum = {
+                family: 'ul',
+                product: layout ? layout.name : (card.product || null),
+                staticLock: Array.from(s.slice(2, 4)),
+                cc: Array.from(cc),
+                ccReadOnly: (cc[3] & 0x0F) !== 0x00,
+                dynamicLock: null,
+                passwordProtected: false,
+                auth0: null, protectRead: false, cfgLocked: false, authLimit: 0,
+                reversible: false
+            };
+
+            if (!layout) return durum;
+
+            try {
+                if (layout.dyn !== null) {
+                    // Tek okuma dinamik kilit + CFG0 + CFG1 + PWD sayfalarını kapsar
+                    const d = await this._readRetry(card, [0x30, layout.dyn],
+                        'Dinamik kilit okuma', layout.dyn);
+                    durum.dynamicLock = Array.from(d.slice(0, 3));
+                    this._cfgDurum(durum, d.slice(4, 8), d.slice(8, 12), layout);
+                } else {
+                    const d = await this._readRetry(card, [0x30, layout.cfg], 'Yapılandırma okuma', layout.cfg);
+                    this._cfgDurum(durum, d.slice(0, 4), d.slice(4, 8), layout);
+                }
+            } catch (e) {
+                // Okuma koruması açıksa yapılandırma parolasız görünmez
+                this._dbg('Yapılandırma okunamadı: ' + e.message);
+                durum.protectRead = true;
+                durum.passwordProtected = true;
+            }
+
+            return durum;
+        }
+
+        _cfgDurum(durum, cfg0, cfg1, layout) {
+            durum.auth0 = cfg0[3];
+            durum.passwordProtected = cfg0[3] <= layout.last;
+            durum.protectRead = (cfg1[0] & 0x80) !== 0;
+            durum.cfgLocked = (cfg1[0] & 0x40) !== 0;
+            durum.authLimit = cfg1[0] & 0x07;
+        }
+
+        /**
+         * Kartı yazmaya kapat.
+         *
+         * NTAG/Ultralight — GERİ ALINAMAZ:
+         *   mode 'ndef' (varsayılan): yalnızca CC salt okunur işaretlenir.
+         *     Kurallara uyan okuyucular yazmaz ama bellek fiziksel olarak açıktır.
+         *   mode 'full': statik + dinamik kilit baytları yazılır, kart donanımsal
+         *     olarak salt okunur olur.
+         *
+         * Mifare Classic — geri alınabilir: sektörün veri blokları salt okunur
+         * yapılır, unlock() ile geri açılır.
+         *
+         * @param {{mode?: 'ndef'|'full', card?, block?, sector?}} [opts]
+         */
+        async lock(opts) {
+            const o = opts || {};
+            const card = o.card || this.card;
+            if (!card) throw new Error('Alanda kart yok');
+            if (card.family === 'iso4') throw new Error('ISO14443-4 kartlarda kilitleme desteklenmiyor');
+            if (card.family === 'classic') return this._classicAcl(card, o, true);
+            if (card.family !== 'ul') throw new Error('Bu kart ailesinde kilitleme desteklenmiyor');
+
+            const mode = o.mode === 'full' ? 'full' : 'ndef';
+            const layout = await this._ulLayout(card);
+
+            this.log(mode === 'full'
+                ? 'Kart tümüyle kilitleniyor — bu işlem GERİ ALINAMAZ.'
+                : 'NDEF salt okunur işaretleniyor (CC) — bu işlem GERİ ALINAMAZ.', 'warn');
+
+            try {
+                // CC baytları tek yönlü: yazılan bitler OR'lanır, sıfırlar
+                // mevcut CC'yi bozmaz. Bu yüzden yalnız 0x0F gönderiliyor.
+                await this._writeRetry(card, [0xA2, 0x03, 0x00, 0x00, 0x00, 0x0F], 'CC salt okunur (sayfa 3)', 3);
+                await sleep(20);
+
+                if (mode === 'full') {
+                    if (layout && layout.dyn !== null) {
+                        const dl = dynLockBytes(layout);
+                        this.log(`Dinamik kilit baytları: ${hex(dl.slice(0, 3))} (sayfa 0x${HEX_TAB[layout.dyn]})`, 'info');
+                        await this._writeRetry(card, [0xA2, layout.dyn, ...dl], 'Dinamik kilit yazma', layout.dyn);
+                        await sleep(20);
+                    } else if (!layout) {
+                        this.log('Kart ürünü tanınamadı; yalnızca statik kilit (sayfa 3-15) yazılıyor. ' +
+                            '16 ve sonrası açık kalabilir.', 'warn');
+                    }
+
+                    // Statik kilit en sona: sayfa 3-15 kapanır, CC'ye erişim biter
+                    await this._writeRetry(card, [0xA2, 0x02, 0x00, 0x00, 0xFF, 0xFF],
+                        'Statik kilit yazma (sayfa 2)', 2);
+                }
+            } catch (e) {
+                if (e.isTimeout) await this._abort();
+                throw e;
+            }
+
+            card.readOnly = true;
+            if (card.cc) card.cc.readOnly = true;
+            this._lastUid = null; // sonraki turda kart yeniden tanınsın
+
+            this.emit('lock', { card, mode });
+            this.log(mode === 'full'
+                ? 'Kart kilitlendi — bir daha yazılamaz.'
+                : 'NDEF salt okunur yapıldı.', 'info');
+            return true;
+        }
+
+        /**
+         * Kilidi aç. Yalnızca geri alınabilir korumalarda anlamlı:
+         * Mifare Classic sektörü, ya da NTAG parola koruması (parola ver).
+         * @param {{card?, block?, sector?, password?}} [opts]
+         */
+        async unlock(opts) {
+            const o = opts || {};
+            const card = o.card || this.card;
+            if (!card) throw new Error('Alanda kart yok');
+
+            if (card.family === 'classic') return this._classicAcl(card, o, false);
+
+            if (card.family === 'ul') {
+                if (o.password !== undefined) return this.removePassword(o.password, o);
+                throw new Error('NTAG/Ultralight kilit baytları tek yönlüdür, geri alınamaz. ' +
+                    'Parola koruması kurduysan removePassword() kullan.');
+            }
+
+            throw new Error('Bu kart ailesinde kilit açma desteklenmiyor');
+        }
+
+        async _classicAcl(card, o, kilitle) {
+            const sektor = o.sector !== undefined ? o.sector : Math.floor(this._startBlock(card, o) / 4);
+            const trailer = sektor * 4 + 3;
+            const acl = kilitle ? CLASSIC_ACL_RO : CLASSIC_ACL_RW;
+
+            await this._classicAuth(card.uid, trailer);
+
+            // Anahtarlar fabrika değerinde (FF…FF) bırakılıyor: erişim bitleri
+            // A anahtarıyla yazılabilir kaldığı sürece işlem geri alınabilir.
+            const govde = [...CLASSIC_KEY, ...acl, CLASSIC_GPB, ...CLASSIC_KEY];
+            await this._writeRetry(card, [0xA0, trailer, ...govde],
+                `Sektör sonu yazma (blok ${trailer})`, trailer);
+
+            this._lastUid = null;
+            this.emit(kilitle ? 'lock' : 'unlock', { card, mode: 'classic', sector: sektor });
+            this.log(`Sektör ${sektor} ${kilitle ? 'yazmaya kapatıldı' : 'yeniden yazılabilir'}.`, 'info');
+            return true;
+        }
+
+        /**
+         * PWD_AUTH (0x1B) — parola korumalı kartta oturum aç.
+         * Oturum kart alandan çıkana ya da RF sıfırlanana kadar sürer.
+         * @param {string|number[]} parola - 4 bayt
+         * @returns {Promise<{pack:number[], packHex:string}>}
+         */
+        async authenticate(parola, opts) {
+            const card = (opts && opts.card) || this.card;
+            if (!card) throw new Error('Alanda kart yok');
+            if (card.family !== 'ul') throw new Error('PWD_AUTH yalnızca NTAG21x / Ultralight EV1 kartlarda var');
+
+            const p = fixedBytes(parola, 4, 'Parola');
+            const yanit = await this._ulCmd(card, [0x1B, ...p], 'PWD_AUTH', 900);
+            const pack = Array.from(yanit.slice(0, 2));
+
+            this._dbg('PWD_AUTH tamam, PACK: ' + hex(pack));
+            return { pack, packHex: hex(pack) };
+        }
+
+        /**
+         * Parola koruması kur (NTAG21x / Ultralight EV1). Geri alınabilir.
+         * @param {string|number[]} parola - 4 bayt
+         * @param {{pack?, from?: number, protectRead?: boolean, authLimit?: number,
+         *          current?: string|number[], card?}} [opts]
+         *   from        : korumanın başladığı sayfa (varsayılan 4 — tüm kullanıcı alanı)
+         *   protectRead : true ise okuma da parola ister (varsayılan yalnız yazma)
+         *   authLimit   : 1-7 arası hatalı deneme sınırı, 0 = sınırsız
+         *   current     : kart zaten korumalıysa mevcut parola
+         */
+        async setPassword(parola, opts) {
+            const o = opts || {};
+            const card = o.card || this.card;
+            if (!card) throw new Error('Alanda kart yok');
+            if (card.family !== 'ul') throw new Error('Parola koruması yalnızca NTAG21x / Ultralight EV1 kartlarda var');
+
+            const layout = await this._ulLayout(card);
+            if (!layout) throw new Error('Kart ürünü tanınamadı; yapılandırma sayfalarının yeri bilinmiyor');
+
+            const p = fixedBytes(parola, 4, 'Parola');
+            const pack = o.pack === undefined ? [0x00, 0x00] : fixedBytes(o.pack, 2, 'PACK');
+            const auth0 = Math.max(0, Math.min(o.from === undefined ? 4 : o.from, 0xFF));
+
+            if (o.current !== undefined) await this.authenticate(o.current, { card });
+
+            // Mevcut CFG korunuyor — MIRROR ayarları ve RFUI baytları ezilmesin
+            const cur = await this._readRetry(card, [0x30, layout.cfg], 'Yapılandırma okuma', layout.cfg);
+            const cfg0 = Array.from(cur.slice(0, 4));
+            const cfg1 = Array.from(cur.slice(4, 8));
+
+            if (cfg1[0] & 0x40)
+                throw new Error('Yapılandırma CFGLCK ile kalıcı kilitlenmiş; parola değiştirilemez');
+
+            let access = cfg1[0] & ~0x87; // PROT (bit7) ve AUTHLIM (bit0-2) sıfırlanır
+            if (o.protectRead) access |= 0x80;
+            access |= (o.authLimit || 0) & 0x07;
+
+            try {
+                await this._writeRetry(card, [0xA2, layout.pwd, ...p], 'PWD yazma', layout.pwd);
+                await sleep(20);
+                await this._writeRetry(card, [0xA2, layout.pack, pack[0], pack[1], 0x00, 0x00], 'PACK yazma', layout.pack);
+                await sleep(20);
+                await this._writeRetry(card, [0xA2, layout.cfg + 1, access, cfg1[1], cfg1[2], cfg1[3]],
+                    'ACCESS yazma', layout.cfg + 1);
+                await sleep(20);
+                // AUTH0 en sona — bu yazımla koruma yürürlüğe girer
+                await this._writeRetry(card, [0xA2, layout.cfg, cfg0[0], cfg0[1], cfg0[2], auth0],
+                    'AUTH0 yazma', layout.cfg);
+            } catch (e) {
+                if (e.isTimeout) await this._abort();
+                throw e;
+            }
+
+            this._lastUid = null;
+            this.emit('lock', { card, mode: 'password', from: auth0, protectRead: !!o.protectRead });
+            this.log(`Parola koruması kuruldu — sayfa 0x${HEX_TAB[auth0]} ve sonrası ` +
+                `${o.protectRead ? 'okuma ve yazma' : 'yazma'} için parola istiyor.`, 'info');
+            return true;
+        }
+
+        /**
+         * Parola korumasını kaldır (AUTH0 = 0xFF). Kart korumalıysa parolayı ver.
+         * @param {string|number[]} [parola]
+         */
+        async removePassword(parola, opts) {
+            const o = opts || {};
+            const card = o.card || this.card;
+            if (!card) throw new Error('Alanda kart yok');
+            if (card.family !== 'ul') throw new Error('Parola koruması yalnızca NTAG21x / Ultralight EV1 kartlarda var');
+
+            const layout = await this._ulLayout(card);
+            if (!layout) throw new Error('Kart ürünü tanınamadı; yapılandırma sayfalarının yeri bilinmiyor');
+
+            if (parola !== undefined && parola !== null && parola !== '')
+                await this.authenticate(parola, { card });
+
+            const cur = await this._readRetry(card, [0x30, layout.cfg], 'Yapılandırma okuma', layout.cfg);
+            const cfg0 = Array.from(cur.slice(0, 4));
+            const cfg1 = Array.from(cur.slice(4, 8));
+
+            if (cfg1[0] & 0x40)
+                throw new Error('Yapılandırma CFGLCK ile kalıcı kilitlenmiş; koruma kaldırılamaz');
+
+            try {
+                // AUTH0 = 0xFF: koruma başlangıcı bellek dışına itilir, koruma kalkar
+                await this._writeRetry(card, [0xA2, layout.cfg, cfg0[0], cfg0[1], cfg0[2], 0xFF],
+                    'AUTH0 = 0xFF', layout.cfg);
+                await sleep(20);
+                await this._writeRetry(card, [0xA2, layout.cfg + 1, cfg1[0] & ~0x80, cfg1[1], cfg1[2], cfg1[3]],
+                    'Okuma koruması temizleme', layout.cfg + 1);
+            } catch (e) {
+                if (e.isTimeout) await this._abort();
+                throw e;
+            }
+
+            this._lastUid = null;
+            this.emit('unlock', { card, mode: 'password' });
+            this.log('Parola koruması kaldırıldı.', 'info');
+            return true;
         }
 
         /**
