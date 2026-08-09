@@ -1400,6 +1400,14 @@
                 if (hata) this.log(`Yazma sırasında "${hata.message}" uyarısı geldi ama veri doğru yazılmış.`, 'info');
                 this._lastUid = null; // sonraki turda kart yeniden tanınsın
                 this.emit('write', { card, bytes: veri.length });
+
+                // lock: true | 'ndef' | 'full' — doğrulama geçtikten SONRA kilitle.
+                // Aynı temasta bitmesi üretim akışında önemli: kartı ikinci kez
+                // okutmaya gerek kalmıyor.
+                if (opts && opts.lock) {
+                    const mode = opts.lock === 'full' ? 'full' : 'ndef';
+                    await this.lock({ card, block: opts.block, sector: opts.sector, mode });
+                }
                 return true;
             }
 
@@ -1427,6 +1435,12 @@
                 return false;
             }
         }
+
+        /*
+         * Yazma kısayolları. Ortak seçenekler:
+         *   card, block (Classic), lang (metin), force (CC kilidini yok say),
+         *   lock: true|'ndef'|'full' — yazıp doğruladıktan sonra kartı kilitle
+         */
 
         writeText(metin, opts) {
             return this._write(encodeText(metin, opts && opts.lang), true, 'Metin', opts);

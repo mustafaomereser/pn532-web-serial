@@ -93,7 +93,7 @@ explanation of why it is unavailable (insecure context, wrong browser), or `null
 | --- | --- |
 | `read()` | → `{ ndef, records, text, raw, missing }` |
 | `readText()` | Shorthand returning just the string |
-| `writeText(text, {lang})` | Write an NDEF text record |
+| `writeText(text, {lang, lock})` | Write an NDEF text record |
 | `writeUri(uri)` | Write an NDEF URI record (prefix-compressed) |
 | `writeMime(type, content)` | Write an NDEF MIME record |
 | `writePlain(text)` | Write raw bytes without NDEF wrapping |
@@ -137,6 +137,14 @@ configuration stays changeable. Lose the password and the tag is as good as perm
 **Mifare Classic — reversible.** `lock({ block })` / `unlock({ block })` rewrite the sector
 trailer of that block's sector: data blocks become read-only while the access bits stay writable
 with key A (`FF…FF`), which is what makes it undoable.
+
+**Write and lock in one pass.** Every write method takes `lock`, applied only after the readback
+verification succeeds — the tag never has to be presented twice:
+
+```js
+await nfc.writeText('Order #42', { lock: true });     // 'ndef'
+await nfc.writeUri('https://…', { lock: 'full' });    // permanent
+```
 
 `lockStatus()` reports what is currently set — CC flag, static and dynamic lock bytes,
 `passwordProtected`, `auth0`, `protectRead`, `cfgLocked` (or the access bits on Classic).

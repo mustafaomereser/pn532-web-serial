@@ -363,6 +363,14 @@
                     <input type="checkbox" id="writeOnDetect"> Kart görünce otomatik yaz
                 </label>
 
+                <label class="field">Yazdıktan sonra
+                    <select id="lockAfter">
+                        <option value="">kilitleme</option>
+                        <option value="ndef">NDEF'i kilitle (CC)</option>
+                        <option value="full">tam kilitle — GERİ ALINAMAZ</option>
+                    </select>
+                </label>
+
                 <div class="spacer"></div>
                 <button id="btnFormat" class="ghost">NDEF Formatla</button>
                 <button id="btnWriteNow">Şimdi Yaz</button>
@@ -634,15 +642,19 @@
         async function yaz(card) {
             const tur = $('recType').value;
             const icerik = $('writeText').value;
-            const opts = { card, block: blokNo(), lang: $('ndefLang').value };
+            const kilit = $('lockAfter').value;
+            const opts = { card, block: blokNo(), lang: $('ndefLang').value, lock: kilit || undefined };
 
             if (tur === 'T') await nfc.writeText(icerik, opts);
             else if (tur === 'U') await nfc.writeUri(icerik, opts);
             else if (tur === 'M') await nfc.writeMime($('mimeType').value, icerik, opts);
             else await nfc.writePlain(icerik, opts);
 
-            log('🎉 <b>Yazıldı ve doğrulandı.</b>');
+            log(kilit
+                ? '🎉 <b>Yazıldı, doğrulandı ve kilitlendi.</b>'
+                : '🎉 <b>Yazıldı ve doğrulandı.</b>');
             $('writeOnDetect').checked = false;
+            if (kilit) await kilitDurumu(card);
         }
 
         /* ---- Kilit ---- */
