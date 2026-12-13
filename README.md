@@ -36,29 +36,49 @@ Built and tested with:
 Set both DIP switches on the PN532 to OFF (HSU mode): push them toward the numbers (`1` `2`), away from
 the `ON` / `KE` marking.
 
-### 3D printed case
+### 3D printed cases
 
-![Exploded view of the case](docs/case.png)
+Screwless snap-fit cases. Pick one, or combine `dongle` with a reader to keep the two modules apart.
 
-A compact, screwless snap-fit case (about 54 × 46 × 17 mm) that holds both modules, stacked. Print
-[`pn532-case-base.stl`](case/pn532-case-base.stl) and [`pn532-case-lid.stl`](case/pn532-case-lid.stl) as they are
-oriented, 0.2 mm layers, no supports.
+| | | |
+| --- | --- | --- |
+| ![compact](docs/case-compact.png) | ![plugs](docs/case-plugs.png) | ![flat](docs/case-flat.png) |
+| ![dongle](docs/case-dongle.png) | ![reader](docs/case-reader.png) | ![wall](docs/case-wall.png) |
+| ![stand](docs/case-stand.png) | | |
 
-**Measure your modules before printing.** The design has not been test-printed yet, and CH340G boards vary between
+| Case | Holds | Size (mm) | Wiring | Files |
+| --- | --- | --- | --- | --- |
+| `compact` | both, stacked | 54 × 46 × 17 | soldered | [base](case/compact-base.stl) · [lid](case/compact-lid.stl) |
+| `plugs` | both, stacked | 68 × 46 × 28 | jumper wires, no soldering | [base](case/plugs-base.stl) · [lid](case/plugs-lid.stl) |
+| `flat` | both, side by side | 54 × 68 × 11 | soldered, PN532 pins trimmed | [base](case/flat-base.stl) · [lid](case/flat-lid.stl) |
+| `dongle` | CH340G only | 54 × 25 × 11 | soldered, cable exit | [base](case/dongle-base.stl) · [lid](case/dongle-lid.stl) |
+| `reader` | PN532 only | 48 × 46 × 11 | soldered, PN532 pins trimmed, cable exit | [base](case/reader-base.stl) · [lid](case/reader-lid.stl) |
+| `wall` | PN532 only, two screw ears | 70 × 46 × 11 | same as `reader` | [base](case/wall-base.stl) · [lid](case/wall-lid.stl) |
+| `stand` | the `reader` case, tilted 60° | 36 × 34 × 36 | – | [stand](case/reader-stand.stl) |
+
+Sizes do not include the USB plug. Print the files as they are oriented, 0.2 mm layers, no supports. Avoid metal- or
+carbon-filled filament: it blocks NFC.
+
+**Measure your modules before printing.** The designs have not been test-printed yet, and CH340G boards vary between
 sellers. The defaults assume a 42.7 × 40.4 mm PN532 board and a 40 × 16 mm CH340G PCB (without the USB plug and pins).
 If yours differ, change `ch_len`, `ch_w`, `pn_x` or `pn_y` at the top of
-[`pn532-case.scad`](case/pn532-case.scad) and export again with [OpenSCAD](https://openscad.org).
+[`pn532-case.scad`](case/pn532-case.scad), choose a `variant` and a `part`, and export again with
+[OpenSCAD](https://openscad.org).
 
-The compact case has no room for jumper-wire plugs: solder thin wires straight to the pins. To keep the plugs, set
-`plugs = true` in the `.scad` file and export the bigger version (about 68 × 46 × 28 mm).
+**Check the read range before soldering `compact`.** The CH340G sits a few millimetres behind the antenna and its metal
+may shorten the range. Hold the two modules stacked about 4 mm apart, without letting them touch, and read a tag. If the
+range is poor, use `flat` or the split cases.
 
-**Check the read range before soldering.** The CH340G sits a few millimetres behind the antenna and its metal may
-shorten the range. Hold the two modules stacked about 4 mm apart, without letting them touch, and read a tag.
+Assembly:
 
-1. Set the DIP switches and solder the wires first. Cover the top of the CH340G with insulating tape.
-2. Slide the USB plug through the wall, then press the CH340G down until it clicks into the cradle.
-3. Lay the PN532 on the corner ledges, components facing down, with the 4-pin header on the side away from the CH340G.
-4. Press the lid on with the contactless mark over the PN532. Tap tags on that mark.
+1. Set the DIP switches and connect the wires first. For `flat`, `reader` and `wall`, trim the PN532 pins to 5 mm or
+   less below the board. For `compact`, cover the top of the CH340G with insulating tape.
+2. For the split cases, pass a 4-wire cable (up to 4 mm thick) through both holes before soldering, and put a zip tie
+   around it on the inside so it cannot be pulled out.
+3. Put the USB plug in its opening, then press the CH340G down until it clicks into the cradle.
+4. Lay the PN532 on the corner ledges, components facing down. In `compact` and `plugs`, the 4-pin header goes on the
+   side away from the CH340G; in `reader` and `wall`, on the side with the cable hole.
+5. Press the lid on with the contactless mark over the PN532. Tap tags on that mark.
 
 ## Quick start
 
