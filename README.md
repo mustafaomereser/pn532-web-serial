@@ -17,6 +17,25 @@ Zero dependencies, single file, never touches the DOM. Event-driven.
 - PN532 module in **HSU (UART) mode**: both DIP switches OFF, 115200 baud, TXD↔RXD crossed, VCC 5V.
 - No other program may hold the serial port (Arduino IDE Serial Monitor, PuTTY, etc.).
 
+## Hardware
+
+Built and tested with:
+
+- **PN532 NFC module** — 13.56 MHz RFID reader/writer, sold as a kit with a card and a key fob
+- **CH340G USB to TTL UART converter**
+
+![CH340G to PN532 wiring diagram](docs/wiring.svg)
+
+| CH340G | PN532 |
+| --- | --- |
+| 5V | VCC |
+| GND | GND |
+| TXD | SCL / RXD |
+| RXD | SDA / TXD |
+
+Set both DIP switches on the PN532 to OFF (HSU mode): push them toward the numbers (`1` `2`), away from
+the `ON` / `KE` marking.
+
 ## Quick start
 
 ```html
