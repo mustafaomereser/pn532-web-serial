@@ -11,6 +11,9 @@
  *
  *   <script src="pn532-usb.js"></script>
  *   <script src="pn532.js"></script>
+ *
+ * @license MIT
+ * Copyright (c) 2026 mustafaomereser
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) module.exports = factory();

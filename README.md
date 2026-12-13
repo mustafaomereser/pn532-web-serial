@@ -192,3 +192,11 @@ supported for them.
 
 Log messages and source comments are written in Turkish. The public API, event names and this
 document are in English.
+
+## Contributing
+
+Issues and pull requests are welcome. Contributions are accepted under the same MIT license.
+
+## License
+
+[MIT](LICENSE) © 2026 mustafaomereser

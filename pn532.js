@@ -15,6 +15,9 @@
  *   nfc.on('card', c => console.log(c.uidHex, c.text));
  *   await nfc.connect();          // izinli port varsa sormadan bağlanır
  *   nfc.startScan();
+ *
+ * @license MIT
+ * Copyright (c) 2026 mustafaomereser
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) module.exports = factory();
