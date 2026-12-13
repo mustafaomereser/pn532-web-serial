@@ -42,19 +42,19 @@ Screwless snap-fit cases. Pick one, or combine `dongle` with a reader to keep th
 
 | | | |
 | --- | --- | --- |
-| ![compact](docs/case-compact.png) | ![plugs](docs/case-plugs.png) | ![flat](docs/case-flat.png) |
-| ![dongle](docs/case-dongle.png) | ![reader](docs/case-reader.png) | ![wall](docs/case-wall.png) |
-| ![stand](docs/case-stand.png) | | |
+| ![compact](case/compact/preview.png) | ![plugs](case/plugs/preview.png) | ![flat](case/flat/preview.png) |
+| ![dongle](case/dongle/preview.png) | ![reader](case/reader/preview.png) | ![wall](case/wall/preview.png) |
+| ![stand](case/stand/preview.png) | | |
 
 | Case | Holds | Size (mm) | Wiring | Files |
 | --- | --- | --- | --- | --- |
-| `compact` | both, stacked | 54 × 46 × 17 | soldered | [base](case/compact-base.stl) · [lid](case/compact-lid.stl) |
-| `plugs` | both, stacked | 68 × 46 × 28 | jumper wires, no soldering | [base](case/plugs-base.stl) · [lid](case/plugs-lid.stl) |
-| `flat` | both, side by side | 54 × 68 × 11 | soldered, PN532 pins trimmed | [base](case/flat-base.stl) · [lid](case/flat-lid.stl) |
-| `dongle` | CH340G only | 54 × 25 × 11 | soldered, cable exit | [base](case/dongle-base.stl) · [lid](case/dongle-lid.stl) |
-| `reader` | PN532 only | 48 × 46 × 11 | soldered, PN532 pins trimmed, cable exit | [base](case/reader-base.stl) · [lid](case/reader-lid.stl) |
-| `wall` | PN532 only, two screw ears | 70 × 46 × 11 | same as `reader` | [base](case/wall-base.stl) · [lid](case/wall-lid.stl) |
-| `stand` | the `reader` case, tilted 60° | 36 × 34 × 36 | – | [stand](case/reader-stand.stl) |
+| `compact` | both, stacked | 54 × 46 × 17 | soldered | [base](case/compact/compact-base.stl) · [lid](case/compact/compact-lid.stl) |
+| `plugs` | both, stacked | 68 × 46 × 28 | jumper wires, no soldering | [base](case/plugs/plugs-base.stl) · [lid](case/plugs/plugs-lid.stl) |
+| `flat` | both, side by side | 54 × 68 × 11 | soldered, PN532 pins trimmed | [base](case/flat/flat-base.stl) · [lid](case/flat/flat-lid.stl) |
+| `dongle` | CH340G only | 54 × 25 × 11 | soldered, cable exit | [base](case/dongle/dongle-base.stl) · [lid](case/dongle/dongle-lid.stl) |
+| `reader` | PN532 only | 48 × 46 × 11 | soldered, PN532 pins trimmed, cable exit | [base](case/reader/reader-base.stl) · [lid](case/reader/reader-lid.stl) |
+| `wall` | PN532 only, two screw ears | 70 × 46 × 11 | same as `reader` | [base](case/wall/wall-base.stl) · [lid](case/wall/wall-lid.stl) |
+| `stand` | the `reader` case, tilted 60° | 36 × 34 × 36 | – | [stand](case/stand/stand.stl) |
 
 Sizes do not include the USB plug. Print the files as they are oriented, 0.2 mm layers, no supports. Avoid metal- or
 carbon-filled filament: it blocks NFC.
