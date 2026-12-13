@@ -36,6 +36,24 @@ Built and tested with:
 Set both DIP switches on the PN532 to OFF (HSU mode): push them toward the numbers (`1` `2`), away from
 the `ON` / `KE` marking.
 
+### 3D printed case
+
+![Exploded view of the case](docs/case.png)
+
+A screwless snap-fit case (about 69 × 46 × 30 mm) that holds both modules. Print
+[`pn532-case-base.stl`](case/pn532-case-base.stl) and [`pn532-case-lid.stl`](case/pn532-case-lid.stl) as they are
+oriented, 0.2 mm layers, no supports.
+
+**Measure your modules before printing.** The design has not been test-printed yet, and CH340G boards vary between
+sellers. The defaults assume a 42.7 × 40.4 mm PN532 board and a 40 × 16 mm CH340G PCB (without the USB plug and pins).
+If yours differ, change `ch_len`, `ch_w`, `pn_x` or `pn_y` at the top of
+[`pn532-case.scad`](case/pn532-case.scad) and export again with [OpenSCAD](https://openscad.org).
+
+1. Set the DIP switches and connect the wires first.
+2. Slide the USB plug through the wall, then press the CH340G down until it clicks into the cradle.
+3. Lay the PN532 on the corner ledges, components facing down, with the 4-pin header on the side away from the CH340G.
+4. Press the lid on with the contactless mark over the PN532. Tap tags on that mark.
+
 ## Quick start
 
 ```html
