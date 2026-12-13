@@ -40,7 +40,7 @@ the `ON` / `KE` marking.
 
 ![Exploded view of the case](docs/case.png)
 
-A screwless snap-fit case (about 69 × 46 × 30 mm) that holds both modules. Print
+A compact, screwless snap-fit case (about 54 × 46 × 17 mm) that holds both modules, stacked. Print
 [`pn532-case-base.stl`](case/pn532-case-base.stl) and [`pn532-case-lid.stl`](case/pn532-case-lid.stl) as they are
 oriented, 0.2 mm layers, no supports.
 
@@ -49,7 +49,13 @@ sellers. The defaults assume a 42.7 × 40.4 mm PN532 board and a 40 × 16 mm CH3
 If yours differ, change `ch_len`, `ch_w`, `pn_x` or `pn_y` at the top of
 [`pn532-case.scad`](case/pn532-case.scad) and export again with [OpenSCAD](https://openscad.org).
 
-1. Set the DIP switches and connect the wires first.
+The compact case has no room for jumper-wire plugs: solder thin wires straight to the pins. To keep the plugs, set
+`plugs = true` in the `.scad` file and export the bigger version (about 68 × 46 × 28 mm).
+
+**Check the read range before soldering.** The CH340G sits a few millimetres behind the antenna and its metal may
+shorten the range. Hold the two modules stacked about 4 mm apart, without letting them touch, and read a tag.
+
+1. Set the DIP switches and solder the wires first. Cover the top of the CH340G with insulating tape.
 2. Slide the USB plug through the wall, then press the CH340G down until it clicks into the cradle.
 3. Lay the PN532 on the corner ledges, components facing down, with the 4-pin header on the side away from the CH340G.
 4. Press the lid on with the contactless mark over the PN532. Tap tags on that mark.
